@@ -1149,6 +1149,63 @@ mark {
   color: var(--ink-3);
 }
 
+.tl-lane-label.is-type-lane {
+  border-left: 3px solid var(--cat-color, var(--border));
+  cursor: grab;
+}
+
+.tl-lane-label.is-type-lane:active {
+  cursor: grabbing;
+}
+
+.tl-reorder-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.tl-move-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  touch-action: manipulation;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.tl-move-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.tl-move-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.tl-lane.is-dragging {
+  opacity: 0.42;
+}
+
+.tl-lane.drag-over-top {
+  box-shadow: inset 0 3px 0 0 var(--accent);
+}
+
+.tl-lane.drag-over-bottom {
+  box-shadow: inset 0 -3px 0 0 var(--accent);
+}
+
 .tl-lane-track {
   position: relative;
   flex: 1;

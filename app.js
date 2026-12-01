@@ -6,13 +6,15 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.9.1';
+  const APP_VERSION = 'v1.10';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
   const SKIPPED_KEY = 'sa2026_skipped_v1';
   const HIDDEN_KEY = 'sa2026_hidden_v1';
   const HIDE_SKIPPED_KEY = 'sa2026_hide_skipped_v1';
+  const TYPE_ORDER_KEY = 'sa2026_type_order_v1';
+  const TIMELINE_GROUP_KEY = 'sa2026_tl_group_v1';
   const THEME_KEY = 'sa2026_theme_v1';
   const MYT_OFFSET_MS = 8 * 60 * 60 * 1000;
   const NOW_GRACE_MIN = 10;
@@ -63,6 +65,7 @@
     hidden: new Set(), // session IDs hidden from Agenda & Timeline
     showHiddenOnly: false,
     hideSkipped: false,
+    typeOrder: [], // custom user order for Timeline Program Type rows
     myFilter: 'all', // 'all' | 'upcoming' | 'attended' | 'skipped' | 'unsynced' | 'synced'
     expandedCards: new Set(),
     day: '2026-12-01',
@@ -78,6 +81,7 @@
     hideAllDay: true,
     timelineGroup: 'room', // 'room' | 'type'
     timelineZoom: 150, // px per hour
+    timelinePreserveScroll: null,
     drawerSessionId: null,
   };
 
@@ -220,6 +224,13 @@
       }
       const rawHideSkip = localStorage.getItem(HIDE_SKIPPED_KEY);
       if (rawHideSkip === '1' || rawHideSkip === 'true') state.hideSkipped = true;
+      const rawTypeOrder = localStorage.getItem(TYPE_ORDER_KEY);
+      if (rawTypeOrder) {
+        const arrT = JSON.parse(rawTypeOrder);
+        if (Array.isArray(arrT)) state.typeOrder = arrT.filter((x) => typeof x === 'string');
+      }
+      const rawTlGroup = localStorage.getItem(TIMELINE_GROUP_KEY);
+      if (rawTlGroup === 'room' || rawTlGroup === 'type') state.timelineGroup = rawTlGroup;
     } catch (_) {}
 
     // Check URL hash #plan=... for shared/backup schedule
@@ -254,6 +265,8 @@
       localStorage.setItem(SKIPPED_KEY, JSON.stringify([...state.skipped]));
       localStorage.setItem(HIDDEN_KEY, JSON.stringify([...state.hidden]));
       localStorage.setItem(HIDE_SKIPPED_KEY, state.hideSkipped ? '1' : '0');
+      localStorage.setItem(TYPE_ORDER_KEY, JSON.stringify(state.typeOrder));
+      localStorage.setItem(TIMELINE_GROUP_KEY, state.timelineGroup);
     } catch (_) {}
   }
 
@@ -842,7 +855,69 @@
      Rendering: Parallel-Track Timeline Grid View
      ------------------------------------------------------------------------ */
 
+  function getCanonicalTypeOrder(visibleTypes = []) {
+    const allTypes = [...new Set([...(state.data ? state.data.meta.types : []), ...visibleTypes])].sort((a, b) => a.localeCompare(b));
+    if (!state.typeOrder.length) return allTypes;
+    const kept = state.typeOrder.filter((t) => allTypes.includes(t));
+    const rest = allTypes.filter((t) => !kept.includes(t));
+    return [...kept, ...rest];
+  }
+
+  function moveTypeRow(typeName, dir, visibleTypes) {
+    const order = getCanonicalTypeOrder(visibleTypes);
+    const visIdx = visibleTypes.indexOf(typeName);
+    if (visIdx === -1) return;
+    const fromIdx = order.indexOf(typeName);
+    if (fromIdx === -1) return;
+
+    if (dir === 'top') {
+      if (visIdx === 0) return;
+      order.splice(fromIdx, 1);
+      order.unshift(typeName);
+    } else if (dir === 'up') {
+      if (visIdx === 0) return;
+      const targetType = visibleTypes[visIdx - 1];
+      order.splice(fromIdx, 1);
+      const targetIdx = order.indexOf(targetType);
+      order.splice(targetIdx, 0, typeName);
+    } else if (dir === 'down') {
+      if (visIdx >= visibleTypes.length - 1) return;
+      const targetType = visibleTypes[visIdx + 1];
+      order.splice(fromIdx, 1);
+      const targetIdx = order.indexOf(targetType);
+      order.splice(targetIdx + 1, 0, typeName);
+    } else {
+      return;
+    }
+
+    const shell = $('timelineShell');
+    if (shell) state.timelinePreserveScroll = shell.scrollLeft;
+    state.typeOrder = order;
+    persistSaved();
+    render();
+  }
+
+  function reorderTypeByDrop(dragType, targetType, insertAfter, visibleTypes) {
+    if (!dragType || !targetType || dragType === targetType) return;
+    const order = getCanonicalTypeOrder(visibleTypes);
+    const fromIdx = order.indexOf(dragType);
+    if (fromIdx === -1) return;
+    order.splice(fromIdx, 1);
+    const targetIdx = order.indexOf(targetType);
+    if (targetIdx === -1) return;
+    order.splice(insertAfter ? targetIdx + 1 : targetIdx, 0, dragType);
+
+    const shell = $('timelineShell');
+    if (shell) state.timelinePreserveScroll = shell.scrollLeft;
+    state.typeOrder = order;
+    persistSaved();
+    render();
+  }
+
   function renderTimelineView(sessions) {
+    const prevScroll = state.timelinePreserveScroll;
+    state.timelinePreserveScroll = null;
+
     // Timeline works best for a single day — if 'all' is selected, pick today or Tue Dec 1
     let activeDay = state.day;
     if (activeDay === 'all') {
@@ -887,14 +962,24 @@
       laneMap.get(key).items.push(s);
     }
 
+    const isTypeMode = state.timelineGroup === 'type';
+    const typeRank = isTypeMode && state.typeOrder.length
+      ? new Map(state.typeOrder.map((t, idx) => [t, idx]))
+      : null;
+
     const lanes = [...laneMap.values()].sort((a, b) => {
       if (state.timelineGroup === 'room') {
         const fa = a.floorSort === -1 ? 99 : a.floorSort;
         const fb = b.floorSort === -1 ? 99 : b.floorSort;
         if (fa !== fb) return fa - fb;
+      } else if (typeRank) {
+        const ra = typeRank.has(a.name) ? typeRank.get(a.name) : 9999;
+        const rb = typeRank.has(b.name) ? typeRank.get(b.name) : 9999;
+        if (ra !== rb) return ra - rb;
       }
       return a.name.localeCompare(b.name);
     });
+    const visibleTypes = isTypeMode ? lanes.map((l) => l.name) : [];
 
     // Pack overlapping sessions inside a single lane into sub-rows
     const packedLanes = lanes.map((lane) => {
@@ -924,10 +1009,11 @@
       hourHeaders.push(`<div class="tl-hour-label" style="left:${left}px;width:${pxPerHour}px">${String(h).padStart(2, '0')}:00</div>`);
     }
 
-    const laneHtml = packedLanes.map((lane) => {
+    const laneHtml = packedLanes.map((lane, laneIdx) => {
       const hasSubInLane = lane.items.some((s) => s.presentations && s.presentations.length > 0);
       const rowH = hasSubInLane ? 84 : 62;
-      const laneHeight = Math.max(rowH + 6, lane.rows.length * rowH + 8);
+      const minLaneH = isTypeMode ? Math.max(78, rowH + 14) : rowH + 6;
+      const laneHeight = Math.max(minLaneH, lane.rows.length * rowH + (isTypeMode ? 12 : 8));
       const blocks = [];
       lane.rows.forEach((row, rIdx) => {
         row.forEach((s) => {
@@ -986,10 +1072,19 @@
       });
 
       const cleanName = state.timelineGroup === 'room' ? lane.name.replace(/,\s*Level\s*\d+M?/i, '') : lane.name;
-      return `<div class="tl-lane" style="height:${laneHeight}px">
-        <div class="tl-lane-label">
+      const reorderControls = isTypeMode && packedLanes.length > 1
+        ? `<div class="tl-reorder-row">
+            <button class="tl-move-btn" data-tl-move="up" data-tl-type="${escHtml(lane.name)}" type="button" title="Move row up" aria-label="Move ${escHtml(lane.name)} up" ${laneIdx === 0 ? 'disabled' : ''}>↑</button>
+            <button class="tl-move-btn" data-tl-move="down" data-tl-type="${escHtml(lane.name)}" type="button" title="Move row down" aria-label="Move ${escHtml(lane.name)} down" ${laneIdx === packedLanes.length - 1 ? 'disabled' : ''}>↓</button>
+            ${laneIdx > 0 ? `<button class="tl-move-btn" data-tl-move="top" data-tl-type="${escHtml(lane.name)}" type="button" title="Move row to top" aria-label="Move ${escHtml(lane.name)} to top">⤒</button>` : ''}
+          </div>`
+        : '';
+
+      return `<div class="tl-lane" style="height:${laneHeight}px" ${isTypeMode ? `data-tl-type="${escHtml(lane.name)}"` : ''}>
+        <div class="tl-lane-label ${isTypeMode ? 'is-type-lane' : ''}" ${isTypeMode ? `draggable="true" data-tl-type="${escHtml(lane.name)}" style="--cat-color:${catColor(lane.name)}" title="Drag or use ↑↓ buttons to reorder"` : ''}>
           <div class="tl-lane-name">${escHtml(cleanName)}</div>
-          <div class="tl-lane-sub">${escHtml(lane.sub || `${lane.items.length} sessions`)}</div>
+          <div class="tl-lane-sub">${escHtml(lane.sub || `${lane.items.length} ${lane.items.length === 1 ? 'session' : 'sessions'}`)}</div>
+          ${reorderControls}
         </div>
         <div class="tl-lane-track" style="width:${trackWidth}px;min-width:${trackWidth}px;--px-per-hour:${pxPerHour}px">
           ${blocks.join('')}
@@ -1004,6 +1099,7 @@
           <strong>Group rows by:</strong>
           <button class="qchip ${state.timelineGroup === 'room' ? 'active' : ''}" id="tlGroupRoom" type="button">KLCC Room / Floor</button>
           <button class="qchip ${state.timelineGroup === 'type' ? 'active' : ''}" id="tlGroupType" type="button">Program Type</button>
+          ${isTypeMode && state.typeOrder.length > 0 ? '<button class="text-btn" id="tlResetOrder" type="button" style="font-size:11.5px;padding:3px 7px;" title="Reset Program Type rows to alphabetical order">↺ Reset order</button>' : ''}
         </div>
         <div class="timeline-toolbar-group">
           <span>Zoom:</span>
@@ -1024,19 +1120,109 @@
         </div>
       </div>`;
 
-    $('tlGroupRoom').addEventListener('click', () => { state.timelineGroup = 'room'; render(); });
-    $('tlGroupType').addEventListener('click', () => { state.timelineGroup = 'type'; render(); });
+    $('tlGroupRoom').addEventListener('click', () => {
+      const sh = $('timelineShell');
+      if (sh) state.timelinePreserveScroll = sh.scrollLeft;
+      state.timelineGroup = 'room';
+      persistSaved();
+      render();
+    });
+    $('tlGroupType').addEventListener('click', () => {
+      const sh = $('timelineShell');
+      if (sh) state.timelinePreserveScroll = sh.scrollLeft;
+      state.timelineGroup = 'type';
+      persistSaved();
+      render();
+    });
+    const resetOrderBtn = $('tlResetOrder');
+    if (resetOrderBtn) {
+      resetOrderBtn.addEventListener('click', () => {
+        const sh = $('timelineShell');
+        if (sh) state.timelinePreserveScroll = sh.scrollLeft;
+        state.typeOrder = [];
+        persistSaved();
+        render();
+        showToast('Reset Program Type rows to alphabetical order');
+      });
+    }
     els.mainContent.querySelectorAll('[data-zoom]').forEach((b) => {
       b.addEventListener('click', () => { state.timelineZoom = Number(b.dataset.zoom); render(); });
     });
 
+    if (isTypeMode) {
+      els.mainContent.querySelectorAll('[data-tl-move]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          moveTypeRow(btn.dataset.tlType, btn.dataset.tlMove, visibleTypes);
+        });
+      });
+
+      let draggedType = null;
+      const laneEls = [...els.mainContent.querySelectorAll('.tl-lane[data-tl-type]')];
+      const clearDragClasses = () => {
+        laneEls.forEach((el) => el.classList.remove('is-dragging', 'drag-over-top', 'drag-over-bottom'));
+      };
+
+      els.mainContent.querySelectorAll('.tl-lane-label.is-type-lane').forEach((lbl) => {
+        lbl.addEventListener('dragstart', (ev) => {
+          if (ev.target && ev.target.closest('button')) {
+            ev.preventDefault();
+            return;
+          }
+          draggedType = lbl.dataset.tlType;
+          const laneEl = lbl.closest('.tl-lane');
+          if (laneEl) laneEl.classList.add('is-dragging');
+          if (ev.dataTransfer) {
+            ev.dataTransfer.effectAllowed = 'move';
+            ev.dataTransfer.setData('text/plain', draggedType);
+          }
+        });
+        lbl.addEventListener('dragend', () => {
+          draggedType = null;
+          clearDragClasses();
+        });
+      });
+
+      laneEls.forEach((laneEl) => {
+        laneEl.addEventListener('dragover', (ev) => {
+          if (!draggedType || laneEl.dataset.tlType === draggedType) return;
+          ev.preventDefault();
+          const rect = laneEl.getBoundingClientRect();
+          const after = ev.clientY > rect.top + rect.height / 2;
+          laneEl.classList.toggle('drag-over-bottom', after);
+          laneEl.classList.toggle('drag-over-top', !after);
+        });
+        laneEl.addEventListener('dragleave', (ev) => {
+          if (!laneEl.contains(ev.relatedTarget)) {
+            laneEl.classList.remove('drag-over-top', 'drag-over-bottom');
+          }
+        });
+        laneEl.addEventListener('drop', (ev) => {
+          if (!draggedType) return;
+          ev.preventDefault();
+          const targetType = laneEl.dataset.tlType;
+          const rect = laneEl.getBoundingClientRect();
+          const insertAfter = ev.clientY > rect.top + rect.height / 2;
+          const src = draggedType;
+          draggedType = null;
+          clearDragClasses();
+          reorderTypeByDrop(src, targetType, insertAfter, visibleTypes);
+        });
+      });
+    }
+
     const shell = $('timelineShell');
-    if (showNowLine && shell) {
-      const scrollNow = () => shell.scrollTo({ left: Math.max(0, nowLeftPx - 140), behavior: 'smooth' });
-      const jumpBtn = $('tlJumpNow');
-      if (jumpBtn) jumpBtn.addEventListener('click', scrollNow);
-      // Auto-scroll near NOW on open
-      shell.scrollLeft = Math.max(0, nowLeftPx - 140);
+    if (shell) {
+      if (showNowLine) {
+        const scrollNow = () => shell.scrollTo({ left: Math.max(0, nowLeftPx - 140), behavior: 'smooth' });
+        const jumpBtn = $('tlJumpNow');
+        if (jumpBtn) jumpBtn.addEventListener('click', scrollNow);
+      }
+      if (prevScroll !== null) {
+        shell.scrollLeft = prevScroll;
+      } else if (showNowLine) {
+        shell.scrollLeft = Math.max(0, nowLeftPx - 140);
+      }
     }
   }
 
