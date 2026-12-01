@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.5';
+  const APP_VERSION = 'v1.6';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -55,12 +55,13 @@
     saved: new Set(), // "s:<sessRecId>" or "p:<sessRecId>::<presId>"
     synced: new Set(), // keys imported from Linklings .ics or manually marked synced
     attended: new Set(), // keys marked as attended ("s:..." or "p:...")
-    myFilter: 'all', // 'all' | 'unsynced' | 'synced' | 'attended'
+    myFilter: 'all', // 'all' | 'upcoming' | 'attended' | 'unsynced' | 'synced'
     expandedCards: new Set(),
     day: '2026-12-01',
     view: 'list', // 'list' | 'timeline' | 'my'
     query: '',
     quick: '', // '', 'now', 'papers', ...
+    starredOnly: false,
     type: '',
     topic: '',
     floor: '',
@@ -452,8 +453,10 @@
     for (const s of state.data.sessions) {
       if (state.day !== 'all' && s.date !== state.day) continue;
 
-      // Hide all-day booths unless explicitly searching or filtering for Exhibition/General Location
-      const explicitExpo = state.type === 'Exhibition' || state.type === 'General Location' || state.quick === 'etech';
+      if (state.starredOnly && !getSessionSaveState(s).any) continue;
+
+      // Hide all-day booths unless explicitly searching, starring, or filtering for Exhibition/General Location
+      const explicitExpo = state.type === 'Exhibition' || state.type === 'General Location' || state.quick === 'etech' || state.starredOnly;
       if (state.hideAllDay && s._isAllDay && !tokens.length && !explicitExpo) continue;
 
       if (state.type && s.type !== state.type) continue;
@@ -465,9 +468,9 @@
       if (state.quick) {
         if (state.quick === 'now') {
           if (s.date !== now.date) continue;
-          // Happening right now OR starting within next 60 minutes
+          // Happening right now OR starting within next 90 minutes
           const isLive = s.startMin <= now.minutes && s.endMin > now.minutes;
-          const isSoon = s.startMin > now.minutes && s.startMin <= now.minutes + 60;
+          const isSoon = s.startMin > now.minutes && s.startMin <= now.minutes + 90;
           if (!isLive && !isSoon) continue;
         } else if (state.quick === 'keyevents') {
           if (!s.isKeyEvent) continue;
@@ -608,8 +611,13 @@
     const matchingPapers = tokens.length && hasPapers
       ? s.presentations.filter((p) => tokens.every((t) => p._search.includes(t)))
       : [];
-    const showInlinePapers = hasPapers && (state.expandedCards.has(s.id) || matchingPapers.length > 0);
-    const papersToShow = state.expandedCards.has(s.id) ? s.presentations : matchingPapers;
+    const starredChildPapers = state.starredOnly && hasPapers && !saveState.whole
+      ? s.presentations.filter((p) => state.saved.has(`p:${s.id}::${p.id}`))
+      : [];
+    const showInlinePapers = hasPapers && (state.expandedCards.has(s.id) || matchingPapers.length > 0 || starredChildPapers.length > 0);
+    const papersToShow = state.expandedCards.has(s.id)
+      ? s.presentations
+      : (matchingPapers.length > 0 ? matchingPapers : starredChildPapers);
 
     const starClass = saveState.whole ? 'starred' : (saveState.childCount > 0 ? 'partial' : '');
     const starSymbol = saveState.whole ? '★' : (saveState.childCount > 0 ? '★' : '☆');
@@ -852,8 +860,11 @@
      ------------------------------------------------------------------------ */
 
   function renderMyScheduleView() {
+    const now = getMytNow();
+    const isUpcoming = (e) => e.date > now.date || (e.date === now.date && e.endMin > now.minutes);
     const entries = getMyPlanEntries();
     const attendedEntries = getAttendedEntries();
+    const upcomingTotal = entries.filter(isUpcoming).length;
     const unsyncedTotal = entries.filter((e) => !state.synced.has(e.key)).length;
     const syncedTotal = entries.length - unsyncedTotal;
     const attendedTotal = attendedEntries.length;
@@ -861,6 +872,7 @@
     const baseEntries = state.myFilter === 'attended' ? attendedEntries : entries;
     const dayFiltered = state.day === 'all' ? baseEntries : baseEntries.filter((e) => e.date === state.day);
     const filtered = dayFiltered.filter((e) => {
+      if (state.myFilter === 'upcoming') return isUpcoming(e);
       if (state.myFilter === 'unsynced') return !state.synced.has(e.key);
       if (state.myFilter === 'synced') return state.synced.has(e.key);
       return true;
@@ -872,7 +884,7 @@
       <div class="my-toolbar">
         <div class="my-toolbar-info">
           <h2>My SIGGRAPH Asia Plan</h2>
-          <p><strong>${entries.length}</strong> saved · <strong>${attendedTotal}</strong> attended · <strong>${syncedTotal}</strong> in Linklings · <strong>${unsyncedTotal}</strong> new.</p>
+          <p><strong>${entries.length}</strong> saved · <strong>${upcomingTotal}</strong> upcoming · <strong>${attendedTotal}</strong> attended · <strong>${unsyncedTotal}</strong> new.</p>
         </div>
         <div class="my-actions">
           <button class="primary-btn" id="exportIcsBtn" type="button" ${entries.length ? '' : 'disabled'}>↓ Export .ics</button>
@@ -884,6 +896,7 @@
         </div>
       </div>
       ${(entries.length || attendedTotal) ? `<div class="quick-chips" style="margin-bottom:14px;">
+        <button class="qchip live-chip ${state.myFilter === 'upcoming' ? 'active' : ''}" data-my-filter="upcoming" type="button"><span class="live-dot"></span>Upcoming (${upcomingTotal})</button>
         <button class="qchip ${state.myFilter === 'all' ? 'active' : ''}" data-my-filter="all" type="button">All Saved (${entries.length})</button>
         <button class="qchip live-chip ${state.myFilter === 'attended' ? 'active' : ''}" data-my-filter="attended" type="button">✓ Attended (${attendedTotal})</button>
         <button class="qchip ${state.myFilter === 'unsynced' ? 'active' : ''}" data-my-filter="unsynced" type="button">New · Not in Linklings (${unsyncedTotal})</button>
@@ -908,12 +921,14 @@
       </div>`;
     } else if (!filtered.length) {
       bodyHtml = `<div class="empty-state">
-        <h3>${state.myFilter === 'attended' ? 'No attended sessions yet' : (state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day')}</h3>
-        <p>${state.myFilter === 'attended'
-          ? (attendedTotal === 0 ? 'Tap the <strong>✓</strong> button on any session or paper you go to and it will appear here (plus unlock 1-tap Markdown trip recap export!).' : `You have ${attendedTotal} attended item${attendedTotal === 1 ? '' : 's'} on other days.`)
-          : (state.myFilter === 'unsynced'
-            ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
-            : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`)}</p>
+        <h3>${state.myFilter === 'upcoming' ? 'Nothing left ahead on this day' : (state.myFilter === 'attended' ? 'No attended sessions yet' : (state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day'))}</h3>
+        <p>${state.myFilter === 'upcoming'
+          ? (upcomingTotal === 0 ? 'All your starred sessions have finished.' : `You have ${upcomingTotal} upcoming starred item${upcomingTotal === 1 ? '' : 's'} across the conference.`)
+          : (state.myFilter === 'attended'
+            ? (attendedTotal === 0 ? 'Tap the <strong>✓</strong> button on any session or paper you go to and it will appear here (plus unlock 1-tap Markdown trip recap export!).' : `You have ${attendedTotal} attended item${attendedTotal === 1 ? '' : 's'} on other days.`)
+            : (state.myFilter === 'unsynced'
+              ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
+              : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`))}</p>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
           ${state.day !== 'all' ? '<button class="secondary-btn" id="showAllMyDaysBtn" type="button">Show All Days</button>' : ''}
           ${state.myFilter !== 'all' ? '<button class="secondary-btn" id="showAllMyFilterBtn" type="button">Show All Saved</button>' : ''}
@@ -941,16 +956,21 @@
               const isStarred = state.saved.has(e.key);
               const isSynced = state.synced.has(e.key);
               const isAttended = state.attended.has(e.key);
+              const isLive = e.date === now.date && e.startMin <= now.minutes && e.endMin > now.minutes;
+              const minsUntil = e.date === now.date ? e.startMin - now.minutes : -1;
+              const isSoon = minsUntil > 0 && minsUntil <= 60;
+              const isPast = !isUpcoming(e);
               const floorTag = shortFloor(e.floor);
               const subNote = e.kind === 'paper'
                 ? `<div class="card-insts">Paper in: ${escHtml(e.session.title)}</div>`
                 : (e.session.presentations.length ? `<div class="card-insts">Full session (${e.session.presentations.length} talks)</div>` : '');
 
-              return `<article class="session-card ${isStarred ? 'is-starred' : ''} ${isAttended ? 'is-attended' : ''} ${hasConf ? 'has-conflict' : ''}" style="--cat-color:${catColor(e.type)}">
+              return `<article class="session-card ${isStarred ? 'is-starred' : ''} ${isAttended ? 'is-attended' : ''} ${hasConf ? 'has-conflict' : ''}" style="--cat-color:${catColor(e.type)};${isPast && state.myFilter === 'all' ? 'opacity:0.68;' : ''}">
                 <div class="card-top">
                   <div class="card-meta-badges">
                     <span class="type-badge">${escHtml(e.type)}</span>
                     ${e.kind === 'paper' ? '<span class="key-badge">Paper Pick</span>' : ''}
+                    ${isLive ? '<span class="live-badge">● LIVE</span>' : (isSoon ? `<span class="live-badge">IN ${minsUntil}M</span>` : (isPast && !isAttended ? '<span class="floor-pill">Ended</span>' : ''))}
                     ${isAttended ? '<span class="live-badge">✓ Attended</span>' : ''}
                     ${isStarred ? (isSynced
                       ? '<span class="floor-pill" title="Imported from or marked synced with Linklings">✓ Linklings</span>'
@@ -1689,6 +1709,7 @@
   function resetAllFilters() {
     state.query = '';
     state.quick = '';
+    state.starredOnly = false;
     state.type = '';
     state.topic = '';
     state.floor = '';
@@ -1702,6 +1723,8 @@
     els.roomFilter.value = '';
     els.passFilter.value = '';
     document.querySelectorAll('.qchip[data-quick]').forEach((c) => c.classList.remove('active'));
+    const soBtn = $('starredOnlyQuickBtn');
+    if (soBtn) soBtn.classList.remove('active');
     syncFilterBadges();
     render();
   }
@@ -1820,6 +1843,15 @@
       const open = els.filterPanel.classList.toggle('open');
       els.filterToggleBtn.setAttribute('aria-expanded', String(open));
     });
+
+    const soBtn = $('starredOnlyQuickBtn');
+    if (soBtn) {
+      soBtn.addEventListener('click', () => {
+        state.starredOnly = !state.starredOnly;
+        soBtn.classList.toggle('active', state.starredOnly);
+        render();
+      });
+    }
 
     const ffBtn = $('fastForwardQuickBtn');
     if (ffBtn) {
