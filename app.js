@@ -6,12 +6,13 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.9';
+  const APP_VERSION = 'v1.9.1';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
   const SKIPPED_KEY = 'sa2026_skipped_v1';
   const HIDDEN_KEY = 'sa2026_hidden_v1';
+  const HIDE_SKIPPED_KEY = 'sa2026_hide_skipped_v1';
   const THEME_KEY = 'sa2026_theme_v1';
   const MYT_OFFSET_MS = 8 * 60 * 60 * 1000;
   const NOW_GRACE_MIN = 10;
@@ -61,6 +62,7 @@
     skipped: new Set(), // starred keys marked as "Won't Go" (excluded from conflicts & upcoming)
     hidden: new Set(), // session IDs hidden from Agenda & Timeline
     showHiddenOnly: false,
+    hideSkipped: false,
     myFilter: 'all', // 'all' | 'upcoming' | 'attended' | 'skipped' | 'unsynced' | 'synced'
     expandedCards: new Set(),
     day: '2026-12-01',
@@ -102,6 +104,7 @@
     roomFilter: $('roomFilter'),
     passFilter: $('passFilter'),
     hideAllDayToggle: $('hideAllDayToggle'),
+    hideSkippedToggle: $('hideSkippedToggle'),
     resetFiltersBtn: $('resetFiltersBtn'),
     resultSummary: $('resultSummary'),
     dataMeta: $('dataMeta'),
@@ -215,6 +218,8 @@
         const arrH = JSON.parse(rawHid);
         if (Array.isArray(arrH)) arrH.forEach((id) => state.hidden.add(id));
       }
+      const rawHideSkip = localStorage.getItem(HIDE_SKIPPED_KEY);
+      if (rawHideSkip === '1' || rawHideSkip === 'true') state.hideSkipped = true;
     } catch (_) {}
 
     // Check URL hash #plan=... for shared/backup schedule
@@ -248,6 +253,7 @@
       localStorage.setItem(ATTENDED_KEY, JSON.stringify([...state.attended]));
       localStorage.setItem(SKIPPED_KEY, JSON.stringify([...state.skipped]));
       localStorage.setItem(HIDDEN_KEY, JSON.stringify([...state.hidden]));
+      localStorage.setItem(HIDE_SKIPPED_KEY, state.hideSkipped ? '1' : '0');
     } catch (_) {}
   }
 
@@ -529,9 +535,17 @@
       }
 
       if (isHid) continue;
+      if (state.hideSkipped && state.skipped.has(`s:${s.id}`)) continue;
       if (state.day !== 'all' && s.date !== state.day) continue;
 
-      if (state.starredOnly && !getSessionSaveState(s).any) continue;
+      if (state.starredOnly) {
+        const wholeOk = state.saved.has(`s:${s.id}`) && !(state.hideSkipped && state.skipped.has(`s:${s.id}`));
+        const childOk = (s.presentations || []).some((p) => {
+          const pk = `p:${s.id}::${p.id}`;
+          return state.saved.has(pk) && !(state.hideSkipped && state.skipped.has(pk));
+        });
+        if (!wholeOk && !childOk) continue;
+      }
 
       // Hide all-day booths unless explicitly searching, starring, or filtering for Exhibition/General Location
       const explicitExpo = state.type === 'Exhibition' || state.type === 'General Location' || state.quick === 'etech' || state.starredOnly;
@@ -594,6 +608,7 @@
     const counts = new Map();
     for (const s of state.data.sessions) {
       if (state.hidden.has(s.id)) continue;
+      if (state.hideSkipped && state.skipped.has(`s:${s.id}`)) continue;
       if (state.hideAllDay && s._isAllDay && !state.query.trim()) continue;
       counts.set(s.date, (counts.get(s.date) || 0) + 1);
     }
@@ -650,7 +665,7 @@
       let otherDayNote = '';
       if (state.day !== 'all' && tokens.length) {
         const otherMatches = state.data.sessions.filter(
-          (s) => !state.hidden.has(s.id) && s.date !== state.day && tokens.every((t) => s._search.includes(t))
+          (s) => !state.hidden.has(s.id) && !(state.hideSkipped && state.skipped.has(`s:${s.id}`)) && s.date !== state.day && tokens.every((t) => s._search.includes(t))
         ).length;
         if (otherMatches > 0) {
           otherDayNote = `<p>Found <strong>${otherMatches}</strong> match${otherMatches === 1 ? '' : 'es'} on other conference days.</p>
@@ -720,7 +735,7 @@
       ? s.presentations.filter((p) => tokens.every((t) => p._search.includes(t)))
       : [];
     const starredChildPapers = hasPapers
-      ? s.presentations.filter((p) => state.saved.has(`p:${s.id}::${p.id}`))
+      ? s.presentations.filter((p) => state.saved.has(`p:${s.id}::${p.id}`) && !(state.hideSkipped && state.skipped.has(`p:${s.id}::${p.id}`)))
       : [];
     const showInlinePapers = hasPapers && (state.expandedCards.has(s.id) || matchingPapers.length > 0 || starredChildPapers.length > 0);
     const papersToShow = state.expandedCards.has(s.id)
@@ -1912,6 +1927,7 @@
     state.quick = '';
     state.starredOnly = false;
     state.showHiddenOnly = false;
+    state.hideSkipped = false;
     state.type = '';
     state.topic = '';
     state.floor = '';
@@ -1924,9 +1940,11 @@
     els.floorFilter.value = '';
     els.roomFilter.value = '';
     els.passFilter.value = '';
+    if (els.hideSkippedToggle) els.hideSkippedToggle.checked = false;
     document.querySelectorAll('.qchip[data-quick]').forEach((c) => c.classList.remove('active'));
     const soBtn = $('starredOnlyQuickBtn');
     if (soBtn) soBtn.classList.remove('active');
+    persistSaved();
     syncFilterBadges();
     render();
   }
@@ -1945,11 +1963,14 @@
     const { sessions, tokens } = getFilteredSessions();
     const totalPres = sessions.reduce((acc, s) => acc + s.presentations.length, 0);
     const conflictsByKey = computeConflicts(getMyPlanEntries());
+    const hideSkippedBtnHtml = !state.showHiddenOnly && (state.skipped.size > 0 || state.hideSkipped)
+      ? `<button class="hidden-bar-btn ${state.hideSkipped ? 'active' : ''}" data-action="toggle-hide-skipped" type="button" title="Toggle hiding items marked Won't Go">${state.hideSkipped ? `✕ Hiding Won't Go (${state.skipped.size})` : `Hide Won't Go (${state.skipped.size})`}</button>`
+      : '';
     const hiddenBtnHtml = state.hidden.size > 0
       ? `<button class="hidden-bar-btn ${state.showHiddenOnly ? 'active' : ''}" data-action="toggle-hidden-view" type="button">${state.showHiddenOnly ? '← Back to Agenda' : `Hidden (${state.hidden.size})`}</button>`
       : '';
 
-    els.resultSummary.innerHTML = `${state.showHiddenOnly ? 'Viewing hidden: ' : 'Showing '}<strong>${sessions.length}</strong> session${sessions.length === 1 ? '' : 's'}${totalPres ? ` · <strong>${totalPres}</strong> talks` : ''}${hiddenBtnHtml}`;
+    els.resultSummary.innerHTML = `${state.showHiddenOnly ? 'Viewing hidden: ' : 'Showing '}<strong>${sessions.length}</strong> session${sessions.length === 1 ? '' : 's'}${totalPres ? ` · <strong>${totalPres}</strong> talks` : ''}${hideSkippedBtnHtml}${hiddenBtnHtml}`;
 
     if (state.view === 'timeline' && !state.showHiddenOnly) {
       renderTimelineView(sessions);
@@ -2101,6 +2122,14 @@
       render();
     });
 
+    if (els.hideSkippedToggle) {
+      els.hideSkippedToggle.addEventListener('change', () => {
+        state.hideSkipped = els.hideSkippedToggle.checked;
+        persistSaved();
+        render();
+      });
+    }
+
     els.resetFiltersBtn.addEventListener('click', resetAllFilters);
 
     els.icsFileInput.addEventListener('change', (e) => {
@@ -2190,6 +2219,12 @@
             els.drawerBody.scrollTop = scrollY;
           }
         }
+      } else if (action === 'toggle-hide-skipped') {
+        e.stopPropagation();
+        state.hideSkipped = !state.hideSkipped;
+        if (els.hideSkippedToggle) els.hideSkippedToggle.checked = state.hideSkipped;
+        persistSaved();
+        render();
       } else if (action === 'toggle-hidden-view') {
         e.stopPropagation();
         state.showHiddenOnly = !state.showHiddenOnly;
@@ -2268,6 +2303,7 @@
     updateClock();
     setInterval(updateClock, 30000);
     loadSaved();
+    if (els.hideSkippedToggle) els.hideSkippedToggle.checked = state.hideSkipped;
     bindEvents();
 
     // Register offline service worker when served over http(s)
