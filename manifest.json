@@ -1,0 +1,17 @@
+{
+  "name": "SIGGRAPH Asia 2026 Schedule",
+  "short_name": "SA2026",
+  "description": "Fast, offline-first custom schedule companion for SIGGRAPH Asia 2026 in Kuala Lumpur (KLCC).",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#F8F7F4",
+  "theme_color": "#D94E2A",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

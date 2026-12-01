@@ -1,0 +1,1454 @@
+/* ==========================================================================
+   SIGGRAPH Asia 2026 — Custom Schedule Companion (app.js)
+   Zero-dependency, offline-first, MYT-aware conference planner
+   ========================================================================== */
+
+(() => {
+  'use strict';
+
+  const STORAGE_KEY = 'sa2026_saved_v1';
+  const THEME_KEY = 'sa2026_theme_v1';
+  const MYT_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+  // Curated HSL accents per program type (balanced for both light & dark modes)
+  const TYPE_COLORS = {
+    'Technical Papers': 'hsl(12, 74%, 48%)',
+    'Courses': 'hsl(208, 72%, 44%)',
+    'Keynote': 'hsl(38, 88%, 42%)',
+    'Featured Session': 'hsl(342, 68%, 46%)',
+    'Real-Time Live!': 'hsl(162, 68%, 36%)',
+    'Computer Animation Festival': 'hsl(24, 82%, 46%)',
+    'Emerging Technologies': 'hsl(178, 66%, 35%)',
+    'Technical Communications': 'hsl(196, 65%, 42%)',
+    'Art Papers': 'hsl(328, 56%, 46%)',
+    'Art Gallery': 'hsl(312, 48%, 46%)',
+    'Workshops': 'hsl(142, 52%, 38%)',
+    'Birds of a Feather': 'hsl(92, 52%, 38%)',
+    'Games': 'hsl(224, 64%, 48%)',
+    'XR': 'hsl(186, 70%, 38%)',
+    'Poster': 'hsl(46, 72%, 42%)',
+    "Educator's Forum": 'hsl(202, 54%, 45%)',
+    'Exhibitor Talks': 'hsl(28, 48%, 45%)',
+    'Exhibition': 'hsl(214, 18%, 48%)',
+    'Networking': 'hsl(152, 45%, 40%)',
+    'Student Volunteers': 'hsl(205, 28%, 48%)',
+    'General Location': 'hsl(35, 14%, 48%)',
+  };
+
+  const QUICK_GROUPS = {
+    papers: ['Technical Papers', 'Technical Communications', 'Art Papers'],
+    courses: ['Courses'],
+    keynotes: ['Keynote', 'Featured Session'],
+    showcase: ['Real-Time Live!', 'Computer Animation Festival'],
+    workshops: ['Workshops', 'Birds of a Feather', "Educator's Forum"],
+    etech: ['Emerging Technologies', 'XR', 'Games', 'Art Gallery', 'Exhibition', 'Exhibitor Talks', 'Poster'],
+  };
+
+  // State
+  const state = {
+    data: null,
+    sessionById: new Map(),
+    presLookup: new Map(), // "sessRecId::presId" -> { session, pres }
+    saved: new Set(), // "s:<sessRecId>" or "p:<sessRecId>::<presId>"
+    expandedCards: new Set(),
+    day: '2026-12-01',
+    view: 'list', // 'list' | 'timeline' | 'my'
+    query: '',
+    quick: '', // '', 'now', 'papers', ...
+    type: '',
+    topic: '',
+    floor: '',
+    room: '',
+    passTier: '',
+    hideAllDay: true,
+    timelineGroup: 'room', // 'room' | 'type'
+    timelineZoom: 150, // px per hour
+    drawerSessionId: null,
+  };
+
+  // DOM refs
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    mytClock: $('mytClock'),
+    myScheduleTopBtn: $('myScheduleTopBtn'),
+    myCountBadge: $('myCountBadge'),
+    conflictDot: $('conflictDot'),
+    themeToggleBtn: $('themeToggleBtn'),
+    themeIcon: $('themeIcon'),
+    dayStrip: $('dayStrip'),
+    searchRow: $('searchRow'),
+    searchInput: $('searchInput'),
+    searchClearBtn: $('searchClearBtn'),
+    filterToggleBtn: $('filterToggleBtn'),
+    filterCountBadge: $('filterCountBadge'),
+    quickChips: $('quickChips'),
+    filterPanel: $('filterPanel'),
+    typeFilter: $('typeFilter'),
+    topicFilter: $('topicFilter'),
+    floorFilter: $('floorFilter'),
+    roomFilter: $('roomFilter'),
+    passFilter: $('passFilter'),
+    hideAllDayToggle: $('hideAllDayToggle'),
+    resetFiltersBtn: $('resetFiltersBtn'),
+    resultSummary: $('resultSummary'),
+    dataMeta: $('dataMeta'),
+    mainContent: $('mainContent'),
+    icsFileInput: $('icsFileInput'),
+    drawerBackdrop: $('drawerBackdrop'),
+    detailDrawer: $('detailDrawer'),
+    drawerBadges: $('drawerBadges'),
+    drawerBody: $('drawerBody'),
+    drawerCloseBtn: $('drawerCloseBtn'),
+    toast: $('toast'),
+  };
+
+  /* ------------------------------------------------------------------------
+     Time & Formatting Helpers (MYT UTC+8)
+     ------------------------------------------------------------------------ */
+
+  function getMytNow() {
+    const nowUtc = Date.now();
+    const myt = new Date(nowUtc + MYT_OFFSET_MS);
+    const yyyy = myt.getUTCFullYear();
+    const mm = String(myt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(myt.getUTCDate()).padStart(2, '0');
+    const hh = myt.getUTCHours();
+    const mi = myt.getUTCMinutes();
+    return {
+      date: `${yyyy}-${mm}-${dd}`,
+      minutes: hh * 60 + mi,
+      label: `${String(hh).padStart(2, '0')}:${String(mi).padStart(2, '0')}`,
+    };
+  }
+
+  function fmtMin(m) {
+    const norm = ((m % 1440) + 1440) % 1440;
+    const h = Math.floor(norm / 60);
+    const min = norm % 60;
+    return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+  }
+
+  function fmtDuration(startMin, endMin) {
+    const diff = Math.max(0, endMin - startMin);
+    const h = Math.floor(diff / 60);
+    const m = diff % 60;
+    if (h && m) return `${h}h ${m}m`;
+    if (h) return `${h}h`;
+    return `${m}m`;
+  }
+
+  function shortFloor(floor) {
+    if (!floor || floor === 'Other') return '';
+    const m = floor.match(/Level\s*(\d+M?)/i);
+    return m ? `L${m[1]}` : floor;
+  }
+
+  function escHtml(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function highlightText(text, tokens) {
+    const safe = escHtml(text);
+    if (!tokens || !tokens.length) return safe;
+    const escaped = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
+    if (!escaped.length) return safe;
+    const re = new RegExp(`(${escaped.join('|')})`, 'gi');
+    return safe.replace(re, '<mark>$1</mark>');
+  }
+
+  function catColor(type) {
+    return TYPE_COLORS[type] || 'hsl(210, 22%, 46%)';
+  }
+
+  function showToast(msg) {
+    els.toast.textContent = msg;
+    els.toast.classList.add('visible');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => els.toast.classList.remove('visible'), 2800);
+  }
+
+  /* ------------------------------------------------------------------------
+     Saved Schedule Persistence + URL Hash Restore
+     ------------------------------------------------------------------------ */
+
+  function loadSaved() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) arr.forEach((k) => state.saved.add(k));
+      }
+    } catch (_) {}
+
+    // Check URL hash #plan=... for shared/backup schedule
+    if (location.hash && location.hash.startsWith('#plan=')) {
+      try {
+        const encoded = location.hash.slice(6);
+        const jsonStr = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
+        const imported = JSON.parse(jsonStr);
+        if (Array.isArray(imported) && imported.length) {
+          let added = 0;
+          imported.forEach((k) => {
+            if (!state.saved.has(k)) {
+              state.saved.add(k);
+              added++;
+            }
+          });
+          persistSaved();
+          history.replaceState(null, '', location.pathname + location.search);
+          if (added > 0) {
+            setTimeout(() => showToast(`Restored ${added} starred item${added === 1 ? '' : 's'} from backup link`), 300);
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  function persistSaved() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify([...state.saved]));
+    } catch (_) {}
+  }
+
+  function toggleSaveSession(sessId) {
+    const key = `s:${sessId}`;
+    if (state.saved.has(key)) {
+      state.saved.delete(key);
+    } else {
+      state.saved.add(key);
+    }
+    persistSaved();
+    updateSavedIndicators();
+  }
+
+  function toggleSavePres(sessId, presId) {
+    const key = `p:${sessId}::${presId}`;
+    if (state.saved.has(key)) {
+      state.saved.delete(key);
+    } else {
+      state.saved.add(key);
+    }
+    persistSaved();
+    updateSavedIndicators();
+  }
+
+  function getSessionSaveState(sess) {
+    const whole = state.saved.has(`s:${sess.id}`);
+    let childCount = 0;
+    for (const p of sess.presentations) {
+      if (state.saved.has(`p:${sess.id}::${p.id}`)) childCount++;
+    }
+    return { whole, childCount, any: whole || childCount > 0 };
+  }
+
+  /* ------------------------------------------------------------------------
+     Conflict Detection across My Plan
+     ------------------------------------------------------------------------ */
+
+  function getMyPlanEntries() {
+    const entries = [];
+    for (const key of state.saved) {
+      if (key.startsWith('s:')) {
+        const sid = key.slice(2);
+        const s = state.sessionById.get(sid);
+        if (!s) continue;
+        entries.push({
+          key,
+          kind: 'session',
+          session: s,
+          pres: null,
+          date: s.date,
+          startMin: s.startMin,
+          endMin: s.endMin,
+          startUtc: s.startUtc,
+          endUtc: s.endUtc,
+          title: s.title,
+          type: s.type,
+          room: s.room,
+          floor: s.floor,
+          url: s.url,
+        });
+      } else if (key.startsWith('p:')) {
+        const rec = state.presLookup.get(key.slice(2));
+        if (!rec) continue;
+        const { session: s, pres: p } = rec;
+        // Skip conflict-double-counting if parent session is ALSO starred (still show in list under parent or separately)
+        entries.push({
+          key,
+          kind: 'paper',
+          session: s,
+          pres: p,
+          date: s.date,
+          startMin: p.startMin,
+          endMin: p.endMin,
+          startUtc: p.startUtc,
+          endUtc: p.endUtc,
+          title: p.title,
+          type: s.type,
+          room: s.room,
+          floor: s.floor,
+          url: p.url || s.url,
+        });
+      }
+    }
+    entries.sort((a, b) => (a.date.localeCompare(b.date) || a.startMin - b.startMin || a.endMin - b.endMin));
+    return entries;
+  }
+
+  function computeConflicts(entries) {
+    const conflictsByKey = new Map(); // key -> array of conflicting entry titles
+    // Ignore all-day passive items (> 4 hours like General Location / Exhibition) for conflict warnings
+    const timed = entries.filter((e) => (e.endMin - e.startMin) <= 240);
+
+    for (let i = 0; i < timed.length; i++) {
+      for (let j = i + 1; j < timed.length; j++) {
+        const a = timed[i];
+        const b = timed[j];
+        if (a.date !== b.date) continue;
+        // Don't flag a child paper as conflicting with its own parent session!
+        if (a.session.id === b.session.id) continue;
+        if (a.startMin < b.endMin && b.startMin < a.endMin) {
+          if (!conflictsByKey.has(a.key)) conflictsByKey.set(a.key, []);
+          if (!conflictsByKey.has(b.key)) conflictsByKey.set(b.key, []);
+          conflictsByKey.get(a.key).push(b.title);
+          conflictsByKey.get(b.key).push(a.title);
+        }
+      }
+    }
+    return conflictsByKey;
+  }
+
+  function updateSavedIndicators() {
+    const entries = getMyPlanEntries();
+    const conflicts = computeConflicts(entries);
+    els.myCountBadge.textContent = entries.length;
+    els.conflictDot.classList.toggle('visible', conflicts.size > 0);
+    els.myScheduleTopBtn.classList.toggle('active', state.view === 'my' || entries.length > 0);
+  }
+
+  /* ------------------------------------------------------------------------
+     Search Indexing & Filtering
+     ------------------------------------------------------------------------ */
+
+  function buildSearchIndex(sessions) {
+    for (const s of sessions) {
+      state.sessionById.set(s.id, s);
+
+      const peopleText = (s.presenters || []).map((p) => `${p.name} ${(p.insts || []).join(' ')}`).join(' ');
+      const presParts = [];
+
+      for (const p of s.presentations || []) {
+        state.presLookup.set(`${s.id}::${p.id}`, { session: s, pres: p });
+        const pPeople = (p.presenters || []).map((x) => `${x.name} ${(x.insts || []).join(' ')}`).join(' ');
+        p._search = `${p.title} ${pPeople} ${(p.institutions || []).join(' ')} ${p.abstract || ''}`.toLowerCase();
+        presParts.push(p._search);
+      }
+
+      s._isAllDay = (s.endMin - s.startMin) > 240 || s.type === 'General Location';
+      s._search = [
+        s.title,
+        s.type,
+        s.room,
+        s.floor,
+        (s.chairs || []).join(' '),
+        (s.topics || []).join(' '),
+        (s.institutions || []).join(' '),
+        peopleText,
+        s.abstract || '',
+        presParts.join(' '),
+      ]
+        .join(' ')
+        .toLowerCase();
+    }
+  }
+
+  function getFilteredSessions() {
+    const now = getMytNow();
+    const tokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const out = [];
+
+    for (const s of state.data.sessions) {
+      if (state.day !== 'all' && s.date !== state.day) continue;
+
+      // Hide all-day booths unless explicitly searching or filtering for Exhibition/General Location
+      const explicitExpo = state.type === 'Exhibition' || state.type === 'General Location' || state.quick === 'etech';
+      if (state.hideAllDay && s._isAllDay && !tokens.length && !explicitExpo) continue;
+
+      if (state.type && s.type !== state.type) continue;
+      if (state.topic && !(s.topics || []).includes(state.topic)) continue;
+      if (state.floor && s.floor !== state.floor) continue;
+      if (state.room && s.room !== state.room) continue;
+      if (state.passTier && !(s.passTiers || []).includes(state.passTier)) continue;
+
+      if (state.quick) {
+        if (state.quick === 'now') {
+          if (s.date !== now.date) continue;
+          // Happening right now OR starting within next 60 minutes
+          const isLive = s.startMin <= now.minutes && s.endMin > now.minutes;
+          const isSoon = s.startMin > now.minutes && s.startMin <= now.minutes + 60;
+          if (!isLive && !isSoon) continue;
+        } else if (state.quick === 'keyevents') {
+          if (!s.isKeyEvent) continue;
+        } else if (QUICK_GROUPS[state.quick]) {
+          if (!QUICK_GROUPS[state.quick].includes(s.type)) continue;
+        }
+      }
+
+      if (tokens.length) {
+        if (!tokens.every((t) => s._search.includes(t))) continue;
+      }
+
+      out.push(s);
+    }
+    return { sessions: out, tokens };
+  }
+
+  function countActiveAdvancedFilters() {
+    let n = 0;
+    if (state.type) n++;
+    if (state.topic) n++;
+    if (state.floor) n++;
+    if (state.room) n++;
+    if (state.passTier) n++;
+    return n;
+  }
+
+  function syncFilterBadges() {
+    const n = countActiveAdvancedFilters();
+    els.filterCountBadge.textContent = n;
+    els.filterCountBadge.style.display = n > 0 ? 'inline-block' : 'none';
+    els.filterToggleBtn.classList.toggle('has-filters', n > 0);
+  }
+
+  /* ------------------------------------------------------------------------
+     Rendering: Day Strip
+     ------------------------------------------------------------------------ */
+
+  function renderDayStrip() {
+    const now = getMytNow();
+    const counts = new Map();
+    for (const s of state.data.sessions) {
+      if (state.hideAllDay && s._isAllDay && !state.query.trim()) continue;
+      counts.set(s.date, (counts.get(s.date) || 0) + 1);
+    }
+
+    const pills = state.data.meta.days.map((d) => {
+      const isToday = d.date === now.date;
+      const cnt = counts.get(d.date) || 0;
+      const active = state.day === d.date ? 'active' : '';
+      return `<button class="day-pill ${active}" data-day="${d.date}" role="tab" aria-selected="${state.day === d.date}" type="button">
+        ${isToday ? '<span class="today-tag" title="Today in KL"></span>' : ''}
+        <span>${escHtml(d.label)}</span>
+        <span class="day-cnt">${cnt}</span>
+      </button>`;
+    });
+
+    const totalCnt = [...counts.values()].reduce((a, b) => a + b, 0);
+    pills.push(`<button class="day-pill ${state.day === 'all' ? 'active' : ''}" data-day="all" role="tab" aria-selected="${state.day === 'all'}" type="button">
+      <span>All Days</span>
+      <span class="day-cnt">${totalCnt}</span>
+    </button>`);
+
+    els.dayStrip.innerHTML = pills.join('');
+  }
+
+  /* ------------------------------------------------------------------------
+     Rendering: Agenda List View
+     ------------------------------------------------------------------------ */
+
+  function renderAgendaList(sessions, tokens, conflictsByKey) {
+    if (!sessions.length) {
+      els.mainContent.innerHTML = `<div class="empty-state">
+        <h3>No matching sessions</h3>
+        <p>Try clearing your search query, switching to <strong>All Days</strong>, or relaxing one of the active filters.</p>
+        <button class="secondary-btn" id="emptyResetBtn" type="button">Reset Filters</button>
+      </div>`;
+      const btn = $('emptyResetBtn');
+      if (btn) btn.addEventListener('click', resetAllFilters);
+      return;
+    }
+
+    const now = getMytNow();
+    const dayLabels = new Map(state.data.meta.days.map((d) => [d.date, d.full]));
+
+    // Group by date + startMin
+    const groups = new Map();
+    for (const s of sessions) {
+      const gKey = `${s.date}|${s.startMin}`;
+      if (!groups.has(gKey)) groups.set(gKey, { date: s.date, startMin: s.startMin, items: [] });
+      groups.get(gKey).items.push(s);
+    }
+
+    const htmlParts = [];
+    for (const g of groups.values()) {
+      const dayTag = state.day === 'all' ? `<span class="time-group-day">${escHtml(dayLabels.get(g.date) || g.date)}</span>` : '';
+      htmlParts.push(`<section class="time-group">
+        <div class="time-group-header">
+          <span class="time-group-clock">${fmtMin(g.startMin)} MYT</span>
+          ${dayTag}
+          <span class="time-group-count">${g.items.length} ${g.items.length === 1 ? 'session' : 'sessions'}</span>
+        </div>
+        <div class="cards-grid">
+          ${g.items.map((s) => renderSessionCard(s, tokens, now, conflictsByKey)).join('')}
+        </div>
+      </section>`);
+    }
+
+    els.mainContent.innerHTML = htmlParts.join('');
+  }
+
+  function renderSessionCard(s, tokens, now, conflictsByKey) {
+    const saveState = getSessionSaveState(s);
+    const conflictList = conflictsByKey.get(`s:${s.id}`) || [];
+    const hasConflict = conflictList.length > 0;
+
+    const isLive = s.date === now.date && s.startMin <= now.minutes && s.endMin > now.minutes;
+    const minsUntil = s.date === now.date ? s.startMin - now.minutes : -1;
+    const isSoon = minsUntil > 0 && minsUntil <= 45;
+
+    const hasPapers = s.presentations && s.presentations.length > 0;
+    const matchingPapers = tokens.length && hasPapers
+      ? s.presentations.filter((p) => tokens.every((t) => p._search.includes(t)))
+      : [];
+    const showInlinePapers = hasPapers && (state.expandedCards.has(s.id) || matchingPapers.length > 0);
+    const papersToShow = state.expandedCards.has(s.id) ? s.presentations : matchingPapers;
+
+    const starClass = saveState.whole ? 'starred' : (saveState.childCount > 0 ? 'partial' : '');
+    const starSymbol = saveState.whole ? '★' : (saveState.childCount > 0 ? '★' : '☆');
+    const starTitle = saveState.whole
+      ? 'Remove session from My Plan'
+      : (saveState.childCount > 0 ? `${saveState.childCount} paper(s) starred — click to star whole session` : 'Add session to My Plan');
+
+    const floorTag = shortFloor(s.floor);
+    const presentersLine = (s.presenters || []).slice(0, 5).map((p) => p.name).join(', ')
+      + ((s.presenters || []).length > 5 ? ` +${s.presenters.length - 5}` : '');
+    const instLine = (s.institutions || []).slice(0, 4).join(' · ')
+      + ((s.institutions || []).length > 4 ? ` +${s.institutions.length - 4}` : '');
+
+    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)}" data-session-id="${escHtml(s.id)}">
+      <div class="card-top">
+        <div class="card-meta-badges">
+          <span class="type-badge">${escHtml(s.type)}</span>
+          ${s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : ''}
+          ${isLive ? '<span class="live-badge">● LIVE</span>' : (isSoon ? `<span class="live-badge">IN ${minsUntil}M</span>` : '')}
+          ${hasConflict ? `<span class="conflict-badge" title="Overlaps with: ${escHtml(conflictList.join(', '))}">Conflict</span>` : ''}
+        </div>
+        <button class="star-btn ${starClass}" data-action="star-session" data-sid="${escHtml(s.id)}" type="button" title="${escHtml(starTitle)}" aria-label="${escHtml(starTitle)}">${starSymbol}</button>
+      </div>
+
+      <h3 class="card-title" data-action="open-drawer" data-sid="${escHtml(s.id)}">${highlightText(s.title, tokens)}</h3>
+
+      <div class="card-info-line">
+        <span class="mono-time">${fmtMin(s.startMin)}–${fmtMin(s.endMin)} · ${fmtDuration(s.startMin, s.endMin)}</span>
+        ${s.room ? `<span class="room-chip">${floorTag ? `<span class="floor-pill">${escHtml(floorTag)}</span>` : ''}<span>${highlightText(s.room.replace(/,\s*Level\s*\d+M?/i, ''), tokens)}</span></span>` : ''}
+      </div>
+
+      ${presentersLine ? `<div class="card-people">${highlightText(presentersLine, tokens)}</div>` : ''}
+      ${instLine ? `<div class="card-insts">${highlightText(instLine, tokens)}</div>` : ''}
+      ${!hasPapers && s.abstract ? `<div class="card-abstract-preview">${highlightText(s.abstract, tokens)}</div>` : ''}
+
+      ${showInlinePapers ? `<div class="inline-papers">
+        ${papersToShow.map((p) => {
+          const pStarred = state.saved.has(`p:${s.id}::${p.id}`);
+          const pAuthors = (p.presenters || []).slice(0, 4).map((x) => x.name).join(', ') + ((p.presenters || []).length > 4 ? ' et al.' : '');
+          const pInsts = (p.institutions || []).slice(0, 3).join(' · ');
+          const isMatch = tokens.length > 0 && tokens.every((t) => p._search.includes(t));
+          return `<div class="mini-paper ${isMatch ? 'is-match' : ''}">
+            ${p.image ? `<img class="mini-paper-thumb" src="${escHtml(p.image)}" alt="" loading="lazy" />` : ''}
+            <div class="mini-paper-body">
+              <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)}</div>
+              <div class="mini-paper-title" data-action="open-drawer" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}">${highlightText(p.title, tokens)}</div>
+              <div class="mini-paper-meta">${highlightText(pAuthors, tokens)}${pInsts ? ` — ${highlightText(pInsts, tokens)}` : ''}</div>
+            </div>
+            <button class="mini-star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this individual paper">${pStarred ? '★' : '☆'}</button>
+          </div>`;
+        }).join('')}
+      </div>` : ''}
+
+      <div class="card-footer">
+        ${hasPapers ? `<button class="expand-papers-btn" data-action="toggle-papers" data-sid="${escHtml(s.id)}" type="button">
+          ${state.expandedCards.has(s.id) ? '▾ Hide' : '▸ Show'} ${s.presentations.length} ${s.presentations.length === 1 ? 'talk' : 'papers/talks'}
+          ${saveState.childCount > 0 ? ` (${saveState.childCount} ★)` : ''}
+        </button>` : `<span style="font-size:11.5px;color:var(--ink-3);">${s.topics.slice(0, 2).map(escHtml).join(' · ')}</span>`}
+        <button class="details-link-btn" data-action="open-drawer" data-sid="${escHtml(s.id)}" type="button">Details →</button>
+      </div>
+    </article>`;
+  }
+
+  /* ------------------------------------------------------------------------
+     Rendering: Parallel-Track Timeline Grid View
+     ------------------------------------------------------------------------ */
+
+  function renderTimelineView(sessions) {
+    // Timeline works best for a single day — if 'all' is selected, pick today or Tue Dec 1
+    let activeDay = state.day;
+    if (activeDay === 'all') {
+      const now = getMytNow();
+      const validDays = state.data.meta.days.map((d) => d.date);
+      activeDay = validDays.includes(now.date) ? now.date : '2026-12-01';
+      state.day = activeDay;
+      renderDayStrip();
+      sessions = getFilteredSessions().sessions;
+    }
+
+    if (!sessions.length) {
+      els.mainContent.innerHTML = `<div class="empty-state">
+        <h3>No timed sessions for this view</h3>
+        <p>Try picking another conference day or clearing filters.</p>
+        <button class="secondary-btn" id="emptyResetBtn" type="button">Reset Filters</button>
+      </div>`;
+      const btn = $('emptyResetBtn');
+      if (btn) btn.addEventListener('click', resetAllFilters);
+      return;
+    }
+
+    const startHour = Math.max(7, Math.floor(Math.min(...sessions.map((s) => s.startMin)) / 60));
+    const endHour = Math.min(23, Math.ceil(Math.max(...sessions.map((s) => s.endMin)) / 60));
+    const totalHours = Math.max(4, endHour - startHour);
+    const pxPerHour = state.timelineZoom;
+    const trackWidth = totalHours * pxPerHour;
+    const minStart = startHour * 60;
+
+    // Group into lanes by Room or Type
+    const laneMap = new Map();
+    for (const s of sessions) {
+      const key = state.timelineGroup === 'room' ? (s.room || 'Unassigned Venue') : s.type;
+      if (!laneMap.has(key)) {
+        laneMap.set(key, {
+          name: key,
+          sub: state.timelineGroup === 'room' ? s.floor : '',
+          floorSort: state.data.meta.floors.indexOf(s.floor),
+          items: [],
+        });
+      }
+      laneMap.get(key).items.push(s);
+    }
+
+    const lanes = [...laneMap.values()].sort((a, b) => {
+      if (state.timelineGroup === 'room') {
+        const fa = a.floorSort === -1 ? 99 : a.floorSort;
+        const fb = b.floorSort === -1 ? 99 : b.floorSort;
+        if (fa !== fb) return fa - fb;
+      }
+      return a.name.localeCompare(b.name);
+    });
+
+    // Pack overlapping sessions inside a single lane into sub-rows
+    const packedLanes = lanes.map((lane) => {
+      const rows = [];
+      const sorted = [...lane.items].sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+      for (const item of sorted) {
+        let placed = false;
+        for (const r of rows) {
+          if (r[r.length - 1].endMin <= item.startMin) {
+            r.push(item);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) rows.push([item]);
+      }
+      return { ...lane, rows };
+    });
+
+    const now = getMytNow();
+    const showNowLine = activeDay === now.date && now.minutes >= minStart && now.minutes <= endHour * 60;
+    const nowLeftPx = ((now.minutes - minStart) / 60) * pxPerHour;
+
+    const hourHeaders = [];
+    for (let h = startHour; h < endHour; h++) {
+      const left = (h - startHour) * pxPerHour;
+      hourHeaders.push(`<div class="tl-hour-label" style="left:${left}px;width:${pxPerHour}px">${String(h).padStart(2, '0')}:00</div>`);
+    }
+
+    const laneHtml = packedLanes.map((lane) => {
+      const rowH = 62;
+      const laneHeight = Math.max(66, lane.rows.length * rowH + 8);
+      const blocks = [];
+      lane.rows.forEach((row, rIdx) => {
+        row.forEach((s) => {
+          const left = ((s.startMin - minStart) / 60) * pxPerHour;
+          const width = Math.max(44, ((s.endMin - s.startMin) / 60) * pxPerHour - 3);
+          const top = 6 + rIdx * rowH;
+          const saveState = getSessionSaveState(s);
+          const pCnt = s.presentations.length ? ` · ${s.presentations.length} talks` : '';
+          blocks.push(`<div class="tl-block ${saveState.any ? 'is-starred' : ''}" style="left:${left}px;width:${width}px;top:${top}px;--cat-color:${catColor(s.type)}" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="${escHtml(s.title)} (${fmtMin(s.startMin)}–${fmtMin(s.endMin)})">
+            <div class="tl-block-title">${saveState.any ? '★ ' : ''}${escHtml(s.title)}</div>
+            <div class="tl-block-sub">${fmtMin(s.startMin)}–${fmtMin(s.endMin)} · ${escHtml(s.type)}${pCnt}</div>
+          </div>`);
+        });
+      });
+
+      const cleanName = state.timelineGroup === 'room' ? lane.name.replace(/,\s*Level\s*\d+M?/i, '') : lane.name;
+      return `<div class="tl-lane" style="height:${laneHeight}px">
+        <div class="tl-lane-label">
+          <div class="tl-lane-name">${escHtml(cleanName)}</div>
+          <div class="tl-lane-sub">${escHtml(lane.sub || `${lane.items.length} sessions`)}</div>
+        </div>
+        <div class="tl-lane-track" style="width:${trackWidth}px;min-width:${trackWidth}px;--px-per-hour:${pxPerHour}px">
+          ${blocks.join('')}
+          ${showNowLine ? `<div class="tl-now-line" style="left:${nowLeftPx}px"></div>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+
+    els.mainContent.innerHTML = `
+      <div class="timeline-toolbar">
+        <div class="timeline-toolbar-group">
+          <strong>Group rows by:</strong>
+          <button class="qchip ${state.timelineGroup === 'room' ? 'active' : ''}" id="tlGroupRoom" type="button">KLCC Room / Floor</button>
+          <button class="qchip ${state.timelineGroup === 'type' ? 'active' : ''}" id="tlGroupType" type="button">Program Type</button>
+        </div>
+        <div class="timeline-toolbar-group">
+          <span>Zoom:</span>
+          <button class="qchip ${state.timelineZoom === 110 ? 'active' : ''}" data-zoom="110" type="button">Compact</button>
+          <button class="qchip ${state.timelineZoom === 150 ? 'active' : ''}" data-zoom="150" type="button">Standard</button>
+          <button class="qchip ${state.timelineZoom === 220 ? 'active' : ''}" data-zoom="220" type="button">Wide</button>
+          ${showNowLine ? '<button class="qchip live-chip active" id="tlJumpNow" type="button">Jump to NOW</button>' : ''}
+        </div>
+      </div>
+      <div class="timeline-shell" id="timelineShell">
+        <div class="timeline-inner">
+          <div class="tl-header-row">
+            <div class="tl-corner">${state.timelineGroup === 'room' ? 'Room / Floor' : 'Program Track'}</div>
+            <div class="tl-axis" style="width:${trackWidth}px;min-width:${trackWidth}px">${hourHeaders.join('')}</div>
+          </div>
+          ${laneHtml}
+        </div>
+      </div>`;
+
+    $('tlGroupRoom').addEventListener('click', () => { state.timelineGroup = 'room'; render(); });
+    $('tlGroupType').addEventListener('click', () => { state.timelineGroup = 'type'; render(); });
+    els.mainContent.querySelectorAll('[data-zoom]').forEach((b) => {
+      b.addEventListener('click', () => { state.timelineZoom = Number(b.dataset.zoom); render(); });
+    });
+
+    const shell = $('timelineShell');
+    if (showNowLine && shell) {
+      const scrollNow = () => shell.scrollTo({ left: Math.max(0, nowLeftPx - 140), behavior: 'smooth' });
+      const jumpBtn = $('tlJumpNow');
+      if (jumpBtn) jumpBtn.addEventListener('click', scrollNow);
+      // Auto-scroll near NOW on open
+      shell.scrollLeft = Math.max(0, nowLeftPx - 140);
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Rendering: My Schedule View (with Conflicts + .ics Import/Export + Backup Link)
+     ------------------------------------------------------------------------ */
+
+  function renderMyScheduleView() {
+    const entries = getMyPlanEntries();
+    const filtered = state.day === 'all' ? entries : entries.filter((e) => e.date === state.day);
+    const conflictsByKey = computeConflicts(entries);
+    const dayLabels = new Map(state.data.meta.days.map((d) => [d.date, d.full]));
+
+    const toolbar = `
+      <div class="my-toolbar">
+        <div class="my-toolbar-info">
+          <h2>My SIGGRAPH Asia Plan</h2>
+          <p>Stored 100% locally in your browser (zero WiFi flakes). ${entries.length} saved item${entries.length === 1 ? '' : 's'} across all days.</p>
+        </div>
+        <div class="my-actions">
+          <button class="primary-btn" id="exportIcsBtn" type="button" ${entries.length ? '' : 'disabled'}>↓ Export .ics</button>
+          <button class="secondary-btn" id="importIcsBtn" type="button">↑ Import Linklings .ics</button>
+          <button class="secondary-btn" id="copyBackupBtn" type="button" ${entries.length ? '' : 'disabled'}>⧉ Copy Backup Link</button>
+          ${entries.length ? '<button class="text-btn" id="clearPlanBtn" type="button">Clear All</button>' : ''}
+        </div>
+      </div>`;
+
+    const conflictBanner = conflictsByKey.size > 0
+      ? `<div class="conflict-banner">⚠ You have <strong>${conflictsByKey.size}</strong> overlapping starred items across your schedule — flagged in red below so you can decide which room to prioritize.</div>`
+      : '';
+
+    let bodyHtml = '';
+    if (!entries.length) {
+      bodyHtml = `<div class="empty-state">
+        <h3>Your plan is empty</h3>
+        <p>Tap the <strong>☆</strong> icon on any session or individual paper to build your personal agenda — or import the <code>.ics</code> file you already exported from the official Linklings site!</p>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+          <button class="primary-btn" id="emptyImportBtn" type="button">↑ Import Linklings .ics</button>
+          <button class="secondary-btn" id="emptyBrowseBtn" type="button">Browse Schedule</button>
+        </div>
+      </div>`;
+    } else if (!filtered.length) {
+      bodyHtml = `<div class="empty-state">
+        <h3>Nothing starred on this day</h3>
+        <p>You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} on other days. Switch to <strong>All Days</strong> to see everything.</p>
+        <button class="secondary-btn" id="showAllMyDaysBtn" type="button">Show All Days</button>
+      </div>`;
+    } else {
+      // Group by day
+      const byDay = new Map();
+      for (const e of filtered) {
+        if (!byDay.has(e.date)) byDay.set(e.date, []);
+        byDay.get(e.date).push(e);
+      }
+
+      const sections = [];
+      for (const [date, list] of byDay.entries()) {
+        sections.push(`<section class="time-group">
+          <div class="time-group-header">
+            <span class="time-group-clock">${escHtml(dayLabels.get(date) || date)}</span>
+            <span class="time-group-count">${list.length} saved</span>
+          </div>
+          <div class="cards-grid">
+            ${list.map((e) => {
+              const conflicts = conflictsByKey.get(e.key) || [];
+              const hasConf = conflicts.length > 0;
+              const floorTag = shortFloor(e.floor);
+              const subNote = e.kind === 'paper'
+                ? `<div class="card-insts">Paper in: ${escHtml(e.session.title)}</div>`
+                : (e.session.presentations.length ? `<div class="card-insts">Full session (${e.session.presentations.length} talks)</div>` : '');
+
+              return `<article class="session-card is-starred ${hasConf ? 'has-conflict' : ''}" style="--cat-color:${catColor(e.type)}">
+                <div class="card-top">
+                  <div class="card-meta-badges">
+                    <span class="type-badge">${escHtml(e.type)}</span>
+                    ${e.kind === 'paper' ? '<span class="key-badge">Paper Pick</span>' : ''}
+                    ${hasConf ? '<span class="conflict-badge">⚠ Overlap</span>' : ''}
+                  </div>
+                  <button class="star-btn starred" data-action="${e.kind === 'paper' ? 'star-paper' : 'star-session'}" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''} type="button" title="Remove from My Plan">★</button>
+                </div>
+                <h3 class="card-title" data-action="open-drawer" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''}>${escHtml(e.title)}</h3>
+                <div class="card-info-line">
+                  <span class="mono-time">${fmtMin(e.startMin)}–${fmtMin(e.endMin)} · ${fmtDuration(e.startMin, e.endMin)}</span>
+                  ${e.room ? `<span class="room-chip">${floorTag ? `<span class="floor-pill">${escHtml(floorTag)}</span>` : ''}<span>${escHtml(e.room.replace(/,\s*Level\s*\d+M?/i, ''))}</span></span>` : ''}
+                </div>
+                ${subNote}
+                ${hasConf ? `<div style="font-size:12px;color:var(--conflict);font-weight:600;">Overlaps with: ${escHtml(conflicts.slice(0, 2).join('; '))}${conflicts.length > 2 ? ` +${conflicts.length - 2} more` : ''}</div>` : ''}
+              </article>`;
+            }).join('')}
+          </div>
+        </section>`);
+      }
+      bodyHtml = sections.join('');
+    }
+
+    els.mainContent.innerHTML = toolbar + conflictBanner + bodyHtml;
+
+    const expBtn = $('exportIcsBtn');
+    if (expBtn) expBtn.addEventListener('click', () => exportIcs(entries, 'sa2026-my-schedule.ics'));
+    const impBtn = $('importIcsBtn');
+    if (impBtn) impBtn.addEventListener('click', () => els.icsFileInput.click());
+    const emptyImp = $('emptyImportBtn');
+    if (emptyImp) emptyImp.addEventListener('click', () => els.icsFileInput.click());
+    const emptyBrowse = $('emptyBrowseBtn');
+    if (emptyBrowse) emptyBrowse.addEventListener('click', () => setView('list'));
+    const showAllBtn = $('showAllMyDaysBtn');
+    if (showAllBtn) showAllBtn.addEventListener('click', () => { state.day = 'all'; render(); });
+    const copyBtn = $('copyBackupBtn');
+    if (copyBtn) copyBtn.addEventListener('click', copyBackupLink);
+    const clearBtn = $('clearPlanBtn');
+    if (clearBtn) {
+      clearBtn.addEventListener('click', () => {
+        if (confirm(`Remove all ${entries.length} items from My Plan?`)) {
+          state.saved.clear();
+          persistSaved();
+          updateSavedIndicators();
+          render();
+          showToast('Cleared My Plan');
+        }
+      });
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Detail Slide-Over Drawer
+     ------------------------------------------------------------------------ */
+
+  function openDrawer(sessId, highlightPresId = null) {
+    const s = state.sessionById.get(sessId);
+    if (!s) return;
+    state.drawerSessionId = sessId;
+
+    const saveState = getSessionSaveState(s);
+    const dayObj = state.data.meta.days.find((d) => d.date === s.date);
+
+    els.drawerBadges.innerHTML = `
+      <span class="type-badge" style="--cat-color:${catColor(s.type)}">${escHtml(s.type)}</span>
+      ${s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : ''}
+      ${s.floor && s.floor !== 'Other' ? `<span class="floor-pill">${escHtml(s.floor)}</span>` : ''}
+    `;
+
+    const presentersHtml = (s.presenters || []).length
+      ? `<div>
+          <h4 class="drawer-section-title">Speakers / Presenters</h4>
+          <div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;font-size:13.5px;">
+            ${s.presenters.map((p) => `<div><strong>${escHtml(p.name)}</strong>${p.insts && p.insts.length ? ` <span style="color:var(--ink-3)">— ${escHtml(p.insts.join(', '))}</span>` : ''}</div>`).join('')}
+          </div>
+        </div>`
+      : '';
+
+    const papersHtml = (s.presentations || []).length
+      ? `<div>
+          <h4 class="drawer-section-title">Papers &amp; Talks (${s.presentations.length})</h4>
+          <div style="display:flex;flex-direction:column;gap:10px;margin-top:8px;">
+            ${s.presentations.map((p) => {
+              const pStarred = state.saved.has(`p:${s.id}::${p.id}`);
+              const isFocus = highlightPresId && p.id === highlightPresId;
+              const authorHtml = (p.presenters || []).map((a) => {
+                const inst = a.insts && a.insts.length ? ` <span class="drawer-paper-inst">(${escHtml(a.insts.join(', '))})</span>` : '';
+                return `<span>${escHtml(a.name)}${inst}</span>`;
+              }).join(', ');
+
+              return `<div class="drawer-paper-card ${pStarred ? 'is-starred' : ''}" id="dp-${escHtml(p.id)}" ${isFocus ? 'style="box-shadow:0 0 0 2px var(--accent)"' : ''}>
+                <div class="drawer-paper-top">
+                  ${p.image ? `<img class="drawer-paper-img" src="${escHtml(p.image)}" alt="" loading="lazy" />` : ''}
+                  <div style="flex:1;min-width:0;">
+                    <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT</div>
+                    <div class="drawer-paper-title">${escHtml(p.title)}</div>
+                    ${authorHtml ? `<div class="drawer-paper-authors">${authorHtml}</div>` : ''}
+                  </div>
+                  <button class="star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this paper">${pStarred ? '★' : '☆'}</button>
+                </div>
+                ${p.abstract ? `<div class="drawer-paper-abstract">${escHtml(p.abstract)}</div>` : ''}
+                <div style="display:flex;gap:10px;align-items:center;font-size:12px;">
+                  <button class="text-btn" data-action="export-single-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" style="padding:2px 6px;">↓ .ics</button>
+                  <a href="${escHtml(p.url)}" target="_blank" rel="noopener">Official Linklings page ↗</a>
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>`
+      : '';
+
+    els.drawerBody.innerHTML = `
+      <h2 class="drawer-title" id="drawerTitle">${escHtml(s.title)}</h2>
+
+      <div class="drawer-facts">
+        <div>
+          <div class="fact-label">When (KL Time)</div>
+          <div class="fact-value">${escHtml(dayObj ? dayObj.full : s.date)}<br><span class="mono-time">${fmtMin(s.startMin)}–${fmtMin(s.endMin)} (${fmtDuration(s.startMin, s.endMin)})</span></div>
+        </div>
+        <div>
+          <div class="fact-label">Where (KLCC)</div>
+          <div class="fact-value">${escHtml(s.room || 'TBA')}</div>
+        </div>
+        ${s.chairs && s.chairs.length ? `<div>
+          <div class="fact-label">Session Chair</div>
+          <div class="fact-value">${escHtml(s.chairs.join(', '))}</div>
+        </div>` : ''}
+      </div>
+
+      <div class="drawer-action-row">
+        <button class="${saveState.whole ? 'secondary-btn' : 'primary-btn'}" data-action="star-session" data-sid="${escHtml(s.id)}" type="button">
+          ${saveState.whole ? '★ Saved in My Plan' : '☆ Add Session to My Plan'}
+        </button>
+        <button class="secondary-btn" id="drawerExportIcsBtn" type="button">↓ Add to Calendar (.ics)</button>
+        <a class="secondary-btn" href="${escHtml(s.url)}" target="_blank" rel="noopener">Official Page ↗</a>
+      </div>
+
+      ${s.image ? `<img class="drawer-teaser" src="${escHtml(s.image)}" alt="" />` : ''}
+
+      ${s.abstract ? `<div>
+        <h4 class="drawer-section-title">Description / Abstract</h4>
+        <p class="drawer-abstract" style="margin-top:6px;">${escHtml(s.abstract)}</p>
+      </div>` : ''}
+
+      ${presentersHtml}
+      ${papersHtml}
+
+      ${(s.topics.length || s.passTiers.length) ? `<div>
+        <h4 class="drawer-section-title">Topics &amp; Pass Access</h4>
+        <div class="tag-row" style="margin-top:7px;">
+          ${s.topics.map((t) => `<span class="topic-pill">${escHtml(t)}</span>`).join('')}
+          ${s.passTiers.map((t) => `<span class="topic-pill" style="opacity:0.78;">${escHtml(t)}</span>`).join('')}
+        </div>
+      </div>` : ''}
+    `;
+
+    $('drawerExportIcsBtn').addEventListener('click', () => {
+      exportIcs([{
+        key: `s:${s.id}`,
+        kind: 'session',
+        session: s,
+        pres: null,
+        startUtc: s.startUtc,
+        endUtc: s.endUtc,
+        title: s.title,
+        room: s.room,
+        url: s.url,
+      }], `${s.sessionId}.ics`);
+    });
+
+    els.drawerBackdrop.classList.add('open');
+    els.detailDrawer.classList.add('open');
+    document.body.style.overflow = 'hidden';
+
+    if (highlightPresId) {
+      setTimeout(() => {
+        const target = document.getElementById(`dp-${highlightPresId}`);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 220);
+    }
+  }
+
+  function closeDrawer() {
+    state.drawerSessionId = null;
+    els.drawerBackdrop.classList.remove('open');
+    els.detailDrawer.classList.remove('open');
+    document.body.style.overflow = '';
+  }
+
+  /* ------------------------------------------------------------------------
+     .ics Export & Import + Backup Link
+     ------------------------------------------------------------------------ */
+
+  function toIcsUtc(iso) {
+    return iso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  }
+
+  function icsEscape(str) {
+    return String(str || '')
+      .replace(/\\/g, '\\\\')
+      .replace(/\n/g, '\\n')
+      .replace(/,/g, '\\,')
+      .replace(/;/g, '\\;');
+  }
+
+  function exportIcs(entries, filename) {
+    if (!entries.length) return;
+    const stamp = toIcsUtc(new Date().toISOString());
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//SIGGRAPH Asia 2026 Custom Schedule//EN',
+      'CALSCALE:GREGORIAN',
+      'X-WR-CALNAME:SIGGRAPH Asia 2026',
+    ];
+
+    for (const e of entries) {
+      const descParts = [];
+      if (e.kind === 'paper') {
+        descParts.push(`Session: ${e.session.title}`);
+        if (e.pres && e.pres.presenters.length) {
+          descParts.push(`Authors: ${e.pres.presenters.map((p) => p.name).join(', ')}`);
+        }
+        if (e.pres && e.pres.abstract) descParts.push(e.pres.abstract.slice(0, 600));
+      } else {
+        descParts.push(`Type: ${e.session.type}`);
+        if (e.session.presentations.length) {
+          descParts.push(`Talks:\n` + e.session.presentations.map((p) => `• ${fmtMin(p.startMin)} ${p.title}`).join('\n'));
+        } else if (e.session.abstract) {
+          descParts.push(e.session.abstract.slice(0, 600));
+        }
+      }
+      descParts.push(`Official link: ${e.url}`);
+
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:${icsEscape(e.key)}@sa2026.custom`,
+        `DTSTAMP:${stamp}`,
+        `DTSTART:${toIcsUtc(e.startUtc)}`,
+        `DTEND:${toIcsUtc(e.endUtc)}`,
+        `SUMMARY:${icsEscape(e.title)}`,
+        `LOCATION:${icsEscape(e.room ? `${e.room}, KLCC` : 'KLCC, Kuala Lumpur')}`,
+        `DESCRIPTION:${icsEscape(descParts.join('\n\n'))}`,
+        `URL:${e.url}`,
+        'END:VEVENT'
+      );
+    }
+
+    lines.push('END:VCALENDAR');
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    showToast(`Exported ${entries.length} event${entries.length === 1 ? '' : 's'} to ${filename}`);
+  }
+
+  function handleIcsImportFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || '').replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '');
+      const events = text.split('BEGIN:VEVENT').slice(1);
+      let matched = 0;
+
+      const normTitle = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+      for (const raw of events) {
+        const block = raw.split('END:VEVENT')[0];
+        const getField = (name) => {
+          const m = block.match(new RegExp(`^${name}(?:;[^:]*)?:(.*)$`, 'm'));
+          return m ? m[1].replace(/\\n/g, '\n').replace(/\\,/g, ',').replace(/\\;/g, ';').trim() : '';
+        };
+        const uid = getField('UID');
+        const summary = getField('SUMMARY');
+        const url = getField('URL');
+        const desc = getField('DESCRIPTION');
+        const dtStart = getField('DTSTART');
+
+        // Strategy 1: match sessXXX--presID or sessXXX in UID / URL / DESCRIPTION
+        const combined = `${uid} ${url} ${desc}`;
+        let foundKey = null;
+
+        const mPair = combined.match(/(sess\d+)--([a-zA-Z0-9_]+)/);
+        if (mPair) {
+          const [, sid, pid] = mPair;
+          for (const s of state.data.sessions) {
+            if (s.sessionId === sid) {
+              const p = s.presentations.find((x) => x.presId === pid);
+              if (p) { foundKey = `p:${s.id}::${p.id}`; break; }
+              if (s.singlePresId === pid) { foundKey = `s:${s.id}`; break; }
+            }
+          }
+        }
+
+        if (!foundKey) {
+          const mId = combined.match(/[?&]id=([a-zA-Z0-9_]+)/);
+          if (mId) {
+            const pid = mId[1];
+            for (const s of state.data.sessions) {
+              if (s.singlePresId === pid) { foundKey = `s:${s.id}`; break; }
+              const p = s.presentations.find((x) => x.presId === pid);
+              if (p) { foundKey = `p:${s.id}::${p.id}`; break; }
+            }
+          }
+        }
+
+        // Strategy 2: match normalized SUMMARY (+ optional DTSTART day)
+        if (!foundKey && summary) {
+          const ns = normTitle(summary);
+          const dateHint = dtStart.match(/^(\d{4})(\d{2})(\d{2})/) ? `${RegExp.$1}-${RegExp.$2}-${RegExp.$3}` : '';
+          for (const s of state.data.sessions) {
+            if (normTitle(s.title) === ns && (!dateHint || s.date === dateHint || Math.abs(Date.parse(s.date) - Date.parse(dateHint)) <= 86400000)) {
+              foundKey = `s:${s.id}`;
+              break;
+            }
+            for (const p of s.presentations) {
+              if (normTitle(p.title) === ns) {
+                foundKey = `p:${s.id}::${p.id}`;
+                break;
+              }
+            }
+            if (foundKey) break;
+          }
+        }
+
+        if (foundKey) {
+          state.saved.add(foundKey);
+          matched++;
+        }
+      }
+
+      persistSaved();
+      updateSavedIndicators();
+      render();
+      showToast(matched > 0
+        ? `Imported ${matched} of ${events.length} calendar events into My Plan!`
+        : `No matching SIGGRAPH Asia 2026 events found in ${file.name}`);
+    };
+    reader.readAsText(file);
+  }
+
+  function copyBackupLink() {
+    const arr = [...state.saved];
+    const encoded = btoa(JSON.stringify(arr)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const url = `${location.origin}${location.pathname}#plan=${encoded}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(() => showToast('Backup link copied! Bookmark or send it to any device.'));
+    } else {
+      prompt('Copy your schedule backup link:', url);
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Master Render & View Switching
+     ------------------------------------------------------------------------ */
+
+  function setView(view) {
+    state.view = view;
+    document.querySelectorAll('.view-tab').forEach((btn) => {
+      const active = btn.dataset.view === view;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    const isMy = view === 'my';
+    els.searchRow.style.display = isMy ? 'none' : 'flex';
+    els.quickChips.style.display = isMy ? 'none' : 'flex';
+    if (isMy) els.filterPanel.classList.remove('open');
+    updateSavedIndicators();
+    render();
+  }
+
+  function resetAllFilters() {
+    state.query = '';
+    state.quick = '';
+    state.type = '';
+    state.topic = '';
+    state.floor = '';
+    state.room = '';
+    state.passTier = '';
+    els.searchInput.value = '';
+    els.searchClearBtn.classList.remove('visible');
+    els.typeFilter.value = '';
+    els.topicFilter.value = '';
+    els.floorFilter.value = '';
+    els.roomFilter.value = '';
+    els.passFilter.value = '';
+    document.querySelectorAll('.qchip[data-quick]').forEach((c) => c.classList.remove('active'));
+    syncFilterBadges();
+    render();
+  }
+
+  function render() {
+    if (!state.data) return;
+    renderDayStrip();
+
+    if (state.view === 'my') {
+      const entries = getMyPlanEntries();
+      els.resultSummary.innerHTML = `Showing <strong>${entries.length}</strong> saved item${entries.length === 1 ? '' : 's'}`;
+      renderMyScheduleView();
+      return;
+    }
+
+    const { sessions, tokens } = getFilteredSessions();
+    const totalPres = sessions.reduce((acc, s) => acc + s.presentations.length, 0);
+    const conflictsByKey = computeConflicts(getMyPlanEntries());
+
+    els.resultSummary.innerHTML = `Showing <strong>${sessions.length}</strong> session${sessions.length === 1 ? '' : 's'}${totalPres ? ` · <strong>${totalPres}</strong> individual talks/papers` : ''}`;
+
+    if (state.view === 'timeline') {
+      renderTimelineView(sessions);
+    } else {
+      renderAgendaList(sessions, tokens, conflictsByKey);
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Theme & Live Clock
+     ------------------------------------------------------------------------ */
+
+  function initTheme() {
+    const saved = localStorage.getItem(THEME_KEY);
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const theme = saved || (prefersDark ? 'dark' : 'light');
+    applyTheme(theme);
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    els.themeIcon.textContent = theme === 'dark' ? '☀' : '☾';
+    localStorage.setItem(THEME_KEY, theme);
+  }
+
+  function updateClock() {
+    const now = getMytNow();
+    els.mytClock.textContent = `${now.label}`;
+  }
+
+  /* ------------------------------------------------------------------------
+     Event Wiring & Boot
+     ------------------------------------------------------------------------ */
+
+  function populateDropdowns(meta) {
+    const addOpts = (select, list) => {
+      list.forEach((v) => {
+        const opt = document.createElement('option');
+        opt.value = v;
+        opt.textContent = v;
+        select.appendChild(opt);
+      });
+    };
+    addOpts(els.typeFilter, meta.types);
+    addOpts(els.topicFilter, meta.topics);
+    addOpts(els.floorFilter, meta.floors);
+    addOpts(els.roomFilter, meta.rooms);
+    addOpts(els.passFilter, meta.passTiers);
+  }
+
+  function bindEvents() {
+    els.themeToggleBtn.addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme');
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    });
+
+    els.myScheduleTopBtn.addEventListener('click', () => {
+      setView(state.view === 'my' ? 'list' : 'my');
+    });
+
+    document.querySelectorAll('.view-tab').forEach((btn) => {
+      btn.addEventListener('click', () => setView(btn.dataset.view));
+    });
+
+    els.dayStrip.addEventListener('click', (e) => {
+      const pill = e.target.closest('.day-pill');
+      if (!pill) return;
+      state.day = pill.dataset.day;
+      render();
+    });
+
+    let searchTimer = null;
+    els.searchInput.addEventListener('input', () => {
+      els.searchClearBtn.classList.toggle('visible', els.searchInput.value.length > 0);
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        state.query = els.searchInput.value;
+        // If user searches while on a day with few results, let them see results right away; if empty on current day, keep day
+        render();
+      }, 120);
+    });
+
+    els.searchClearBtn.addEventListener('click', () => {
+      state.query = '';
+      els.searchInput.value = '';
+      els.searchClearBtn.classList.remove('visible');
+      els.searchInput.focus();
+      render();
+    });
+
+    els.filterToggleBtn.addEventListener('click', () => {
+      const open = els.filterPanel.classList.toggle('open');
+      els.filterToggleBtn.setAttribute('aria-expanded', String(open));
+    });
+
+    els.quickChips.addEventListener('click', (e) => {
+      const chip = e.target.closest('.qchip[data-quick]');
+      if (!chip) return;
+      const q = chip.dataset.quick;
+      state.quick = state.quick === q ? '' : q;
+      if (state.quick === 'now') {
+        const now = getMytNow();
+        if (state.data.meta.days.some((d) => d.date === now.date)) {
+          state.day = now.date;
+        }
+      }
+      document.querySelectorAll('.qchip[data-quick]').forEach((c) => {
+        c.classList.toggle('active', c.dataset.quick === state.quick);
+      });
+      render();
+    });
+
+    const bindSelect = (el, key) => {
+      el.addEventListener('change', () => {
+        state[key] = el.value;
+        syncFilterBadges();
+        render();
+      });
+    };
+    bindSelect(els.typeFilter, 'type');
+    bindSelect(els.topicFilter, 'topic');
+    bindSelect(els.floorFilter, 'floor');
+    bindSelect(els.roomFilter, 'room');
+    bindSelect(els.passFilter, 'passTier');
+
+    els.hideAllDayToggle.addEventListener('change', () => {
+      state.hideAllDay = els.hideAllDayToggle.checked;
+      render();
+    });
+
+    els.resetFiltersBtn.addEventListener('click', resetAllFilters);
+
+    els.icsFileInput.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) handleIcsImportFile(file);
+      e.target.value = '';
+    });
+
+    // Delegated clicks inside mainContent & detailDrawer
+    const handleDelegatedClick = (e) => {
+      const target = e.target.closest('[data-action]');
+      if (!target) return;
+      const { action, sid, pid } = target.dataset;
+
+      if (action === 'open-drawer') {
+        openDrawer(sid, pid || null);
+      } else if (action === 'toggle-papers') {
+        if (state.expandedCards.has(sid)) state.expandedCards.delete(sid);
+        else state.expandedCards.add(sid);
+        render();
+      } else if (action === 'star-session') {
+        e.stopPropagation();
+        toggleSaveSession(sid);
+        render();
+        if (state.drawerSessionId === sid) openDrawer(sid);
+      } else if (action === 'star-paper') {
+        e.stopPropagation();
+        toggleSavePres(sid, pid);
+        render();
+        if (state.drawerSessionId === sid) openDrawer(sid);
+      } else if (action === 'export-single-paper') {
+        const rec = state.presLookup.get(`${sid}::${pid}`);
+        if (rec) {
+          exportIcs([{
+            key: `p:${sid}::${pid}`,
+            kind: 'paper',
+            session: rec.session,
+            pres: rec.pres,
+            startUtc: rec.pres.startUtc,
+            endUtc: rec.pres.endUtc,
+            title: rec.pres.title,
+            room: rec.session.room,
+            url: rec.pres.url || rec.session.url,
+          }], `${rec.pres.presId || 'paper'}.ics`);
+        }
+      }
+    };
+
+    els.mainContent.addEventListener('click', handleDelegatedClick);
+    els.detailDrawer.addEventListener('click', handleDelegatedClick);
+
+    els.drawerCloseBtn.addEventListener('click', closeDrawer);
+    els.drawerBackdrop.addEventListener('click', closeDrawer);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.drawerSessionId) closeDrawer();
+      if (e.key === '/' && document.activeElement !== els.searchInput && state.view !== 'my' && !state.drawerSessionId) {
+        e.preventDefault();
+        els.searchInput.focus();
+      }
+    });
+  }
+
+  async function boot() {
+    initTheme();
+    updateClock();
+    setInterval(updateClock, 30000);
+    loadSaved();
+    bindEvents();
+
+    // Register offline service worker when served over http(s)
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+
+    try {
+      let data = window.__SA2026_DATA__ || null;
+      if (!data) {
+        const resp = await fetch('./data/schedule.json');
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        data = await resp.json();
+      }
+      state.data = data;
+      buildSearchIndex(data.sessions);
+      populateDropdowns(data.meta);
+
+      // Default to today's conference day in KL (MYT), else Tue Dec 1
+      const now = getMytNow();
+      const validDates = data.meta.days.map((d) => d.date);
+      state.day = validDates.includes(now.date) ? now.date : '2026-12-01';
+
+      const c = data.meta.counts || {};
+      els.dataMeta.textContent = `${c.sessions || data.sessions.length} sessions · ${c.presentations || 0} talks · ${c.abstracts || 0} abstracts`;
+
+      updateSavedIndicators();
+      render();
+    } catch (err) {
+      els.mainContent.innerHTML = `<div class="empty-state">
+        <h3>Could not load schedule data</h3>
+        <p>${escHtml(err.message)}</p>
+      </div>`;
+    }
+  }
+
+  boot();
+})();

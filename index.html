@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>SIGGRAPH Asia 2026 — Custom Schedule (KLCC)</title>
+  <meta name="description" content="Fast, offline-first custom schedule explorer for SIGGRAPH Asia 2026 at Kuala Lumpur Convention Centre (KLCC). Parallel timeline grid, full-abstract search, conflict detection, and .ics calendar sync." />
+  <meta name="theme-color" content="#D14724" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">SA</div>
+        <div class="brand-text">
+          <h1>SIGGRAPH Asia 2026</h1>
+          <div class="brand-sub">
+            <span>KLCC · MYT</span>
+            <span>·</span>
+            <span class="myt-clock" id="mytClock">--:--</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="myScheduleTopBtn" class="icon-btn my-btn" type="button" title="View My Schedule">
+          <span aria-hidden="true">★</span>
+          <span class="btn-label-hide-sm">My Plan</span>
+          <span class="my-count" id="myCountBadge">0</span>
+          <span class="conflict-dot" id="conflictDot" title="Schedule conflict detected"></span>
+        </button>
+
+        <button id="themeToggleBtn" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Toggle dark/light mode">
+          <span id="themeIcon" aria-hidden="true">☾</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <section class="controls-wrap" aria-label="Schedule navigation and filters">
+    <div class="controls-row-1">
+      <div class="day-strip" id="dayStrip" role="tablist" aria-label="Conference days"></div>
+
+      <div class="view-tabs" role="tablist" aria-label="Schedule view mode">
+        <button class="view-tab active" data-view="list" role="tab" aria-selected="true" id="tabList" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1.3" fill="currentColor"/><circle cx="4" cy="12" r="1.3" fill="currentColor"/><circle cx="4" cy="18" r="1.3" fill="currentColor"/></svg>
+          Agenda
+        </button>
+        <button class="view-tab" data-view="timeline" role="tab" aria-selected="false" id="tabTimeline" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="4" width="10" height="4" rx="1"/><rect x="8" y="10" width="13" height="4" rx="1"/><rect x="4" y="16" width="11" height="4" rx="1"/></svg>
+          Timeline
+        </button>
+        <button class="view-tab" data-view="my" role="tab" aria-selected="false" id="tabMy" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          My Plan
+        </button>
+      </div>
+    </div>
+
+    <div class="search-row" id="searchRow">
+      <div class="search-box">
+        <span class="search-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.4" y2="16.4"/></svg>
+        </span>
+        <input
+          id="searchInput"
+          class="search-input"
+          type="search"
+          placeholder="Search papers, abstracts, authors, labs (e.g. Gaussian, NVIDIA, ETH, diffusion)…"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button id="searchClearBtn" class="search-clear" type="button" aria-label="Clear search">×</button>
+      </div>
+
+      <button id="filterToggleBtn" class="filter-toggle-btn" type="button" aria-expanded="false">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+        <span>Filters</span>
+        <span class="filter-badge" id="filterCountBadge" style="display:none;">0</span>
+      </button>
+    </div>
+
+    <div class="quick-chips" id="quickChips" aria-label="Quick filters">
+      <button class="qchip live-chip" data-quick="now" type="button"><span class="live-dot"></span>Now &amp; Next</button>
+      <button class="qchip" data-quick="papers" type="button">Technical Papers</button>
+      <button class="qchip" data-quick="courses" type="button">Courses</button>
+      <button class="qchip" data-quick="keynotes" type="button">Keynotes &amp; Featured</button>
+      <button class="qchip" data-quick="showcase" type="button">Real-Time Live &amp; CAF</button>
+      <button class="qchip" data-quick="workshops" type="button">Workshops &amp; BoFs</button>
+      <button class="qchip" data-quick="etech" type="button">E-Tech, XR &amp; Games</button>
+      <button class="qchip" data-quick="keyevents" type="button">★ Key Events</button>
+    </div>
+
+    <div class="filter-panel" id="filterPanel">
+      <div class="filter-grid">
+        <div class="filter-group">
+          <label for="typeFilter">Program Type</label>
+          <select id="typeFilter" class="filter-select"><option value="">All Program Types</option></select>
+        </div>
+        <div class="filter-group">
+          <label for="topicFilter">Topic / Area</label>
+          <select id="topicFilter" class="filter-select"><option value="">All Topics</option></select>
+        </div>
+        <div class="filter-group">
+          <label for="floorFilter">KLCC Floor</label>
+          <select id="floorFilter" class="filter-select"><option value="">All Floors</option></select>
+        </div>
+        <div class="filter-group">
+          <label for="roomFilter">Room / Hall</label>
+          <select id="roomFilter" class="filter-select"><option value="">All Rooms</option></select>
+        </div>
+        <div class="filter-group">
+          <label for="passFilter">Pass Tier</label>
+          <select id="passFilter" class="filter-select"><option value="">All Pass Tiers</option></select>
+        </div>
+      </div>
+
+      <div class="filter-footer">
+        <label class="checkbox-label">
+          <input type="checkbox" id="hideAllDayToggle" checked />
+          <span>Hide all-day booths &amp; registration desks (&gt; 4h)</span>
+        </label>
+        <button id="resetFiltersBtn" class="text-btn" type="button">Reset all filters</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="status-bar" id="statusBar">
+    <span id="resultSummary">Loading schedule…</span>
+    <span id="dataMeta"></span>
+  </div>
+
+  <main class="main-content" id="mainContent">
+    <div class="loading-wrap">Loading SIGGRAPH Asia 2026 program data…</div>
+  </main>
+
+  <!-- Hidden file input for .ics import -->
+  <input type="file" id="icsFileInput" accept=".ics,text/calendar" style="display:none" />
+
+  <!-- Session / Paper Detail Slide-Over Drawer -->
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="drawer" id="detailDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-head">
+      <div class="card-meta-badges" id="drawerBadges"></div>
+      <button id="drawerCloseBtn" class="drawer-close" type="button" aria-label="Close details">×</button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

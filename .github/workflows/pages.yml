@@ -1,0 +1,64 @@
+name: Build & Deploy SIGGRAPH Asia 2026 Schedule
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Refresh schedule every morning at 07:00 MYT (23:00 UTC) during conference week
+    - cron: '0 23 * * *'
+  workflow_dispatch:
+    inputs:
+      enrich_abstracts:
+        description: 'Also politely fetch paper abstracts & affiliations (~4 min)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch latest SIGGRAPH Asia 2026 schedule
+        run: |
+          if [ "${{ inputs.enrich_abstracts }}" = "true" ]; then
+            python3 scraper.py --enrich-abstracts --delay 0.35
+          else
+            python3 scraper.py
+          fi
+
+      - name: Assemble static site artifact
+        run: |
+          mkdir -p _site/data
+          cp index.html styles.css app.js sw.js manifest.json icon.svg _site/
+          cp data/schedule.json _site/data/schedule.json
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
