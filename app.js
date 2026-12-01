@@ -7,6 +7,7 @@
   'use strict';
 
   const STORAGE_KEY = 'sa2026_saved_v1';
+  const SYNCED_KEY = 'sa2026_synced_v1';
   const THEME_KEY = 'sa2026_theme_v1';
   const MYT_OFFSET_MS = 8 * 60 * 60 * 1000;
 
@@ -50,6 +51,8 @@
     sessionById: new Map(),
     presLookup: new Map(), // "sessRecId::presId" -> { session, pres }
     saved: new Set(), // "s:<sessRecId>" or "p:<sessRecId>::<presId>"
+    synced: new Set(), // keys imported from Linklings .ics or manually marked synced
+    myFilter: 'all', // 'all' | 'unsynced' | 'synced'
     expandedCards: new Set(),
     day: '2026-12-01',
     view: 'list', // 'list' | 'timeline' | 'my'
@@ -182,6 +185,11 @@
         const arr = JSON.parse(raw);
         if (Array.isArray(arr)) arr.forEach((k) => state.saved.add(k));
       }
+      const rawSync = localStorage.getItem(SYNCED_KEY);
+      if (rawSync) {
+        const arrS = JSON.parse(rawSync);
+        if (Array.isArray(arrS)) arrS.forEach((k) => state.synced.add(k));
+      }
     } catch (_) {}
 
     // Check URL hash #plan=... for shared/backup schedule
@@ -211,6 +219,7 @@
   function persistSaved() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify([...state.saved]));
+      localStorage.setItem(SYNCED_KEY, JSON.stringify([...state.synced]));
     } catch (_) {}
   }
 
@@ -763,7 +772,14 @@
 
   function renderMyScheduleView() {
     const entries = getMyPlanEntries();
-    const filtered = state.day === 'all' ? entries : entries.filter((e) => e.date === state.day);
+    const dayFiltered = state.day === 'all' ? entries : entries.filter((e) => e.date === state.day);
+    const unsyncedTotal = entries.filter((e) => !state.synced.has(e.key)).length;
+    const syncedTotal = entries.length - unsyncedTotal;
+    const filtered = dayFiltered.filter((e) => {
+      if (state.myFilter === 'unsynced') return !state.synced.has(e.key);
+      if (state.myFilter === 'synced') return state.synced.has(e.key);
+      return true;
+    });
     const conflictsByKey = computeConflicts(entries);
     const dayLabels = new Map(state.data.meta.days.map((d) => [d.date, d.full]));
 
@@ -771,7 +787,7 @@
       <div class="my-toolbar">
         <div class="my-toolbar-info">
           <h2>My SIGGRAPH Asia Plan</h2>
-          <p>Stored 100% locally in your browser (zero WiFi flakes). ${entries.length} saved item${entries.length === 1 ? '' : 's'} across all days.</p>
+          <p>Stored 100% locally in your browser. <strong>${entries.length}</strong> saved · <strong>${syncedTotal}</strong> in Linklings · <strong>${unsyncedTotal}</strong> new in app.</p>
         </div>
         <div class="my-actions">
           <button class="primary-btn" id="exportIcsBtn" type="button" ${entries.length ? '' : 'disabled'}>↓ Export .ics</button>
@@ -779,7 +795,12 @@
           <button class="secondary-btn" id="copyBackupBtn" type="button" ${entries.length ? '' : 'disabled'}>⧉ Copy Backup Link</button>
           ${entries.length ? '<button class="text-btn" id="clearPlanBtn" type="button">Clear All</button>' : ''}
         </div>
-      </div>`;
+      </div>
+      ${entries.length ? `<div class="quick-chips" style="margin-bottom:14px;">
+        <button class="qchip ${state.myFilter === 'all' ? 'active' : ''}" data-my-filter="all" type="button">All Saved (${entries.length})</button>
+        <button class="qchip ${state.myFilter === 'unsynced' ? 'active' : ''}" data-my-filter="unsynced" type="button">New · Not in Linklings (${unsyncedTotal})</button>
+        <button class="qchip ${state.myFilter === 'synced' ? 'active' : ''}" data-my-filter="synced" type="button">✓ In Linklings (${syncedTotal})</button>
+      </div>` : ''}`;
 
     const conflictBanner = conflictsByKey.size > 0
       ? `<div class="conflict-banner"><span aria-hidden="true">⚠</span><span>You have <strong>${conflictsByKey.size}</strong> overlapping starred items across your schedule — flagged in red below so you can decide which room to prioritize.</span></div>`
@@ -797,9 +818,14 @@
       </div>`;
     } else if (!filtered.length) {
       bodyHtml = `<div class="empty-state">
-        <h3>Nothing starred on this day</h3>
-        <p>You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} on other days. Switch to <strong>All Days</strong> to see everything.</p>
-        <button class="secondary-btn" id="showAllMyDaysBtn" type="button">Show All Days</button>
+        <h3>${state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day'}</h3>
+        <p>${state.myFilter === 'unsynced'
+          ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
+          : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`}</p>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+          ${state.day !== 'all' ? '<button class="secondary-btn" id="showAllMyDaysBtn" type="button">Show All Days</button>' : ''}
+          ${state.myFilter !== 'all' ? '<button class="secondary-btn" id="showAllMyFilterBtn" type="button">Show All Saved</button>' : ''}
+        </div>
       </div>`;
     } else {
       // Group by day
@@ -814,12 +840,13 @@
         sections.push(`<section class="time-group">
           <div class="time-group-header">
             <span class="time-group-clock">${escHtml(dayLabels.get(date) || date)}</span>
-            <span class="time-group-count">${list.length} saved</span>
+            <span class="time-group-count">${list.length} shown</span>
           </div>
           <div class="cards-grid">
             ${list.map((e) => {
               const conflicts = conflictsByKey.get(e.key) || [];
               const hasConf = conflicts.length > 0;
+              const isSynced = state.synced.has(e.key);
               const floorTag = shortFloor(e.floor);
               const subNote = e.kind === 'paper'
                 ? `<div class="card-insts">Paper in: ${escHtml(e.session.title)}</div>`
@@ -830,6 +857,9 @@
                   <div class="card-meta-badges">
                     <span class="type-badge">${escHtml(e.type)}</span>
                     ${e.kind === 'paper' ? '<span class="key-badge">Paper Pick</span>' : ''}
+                    ${isSynced
+                      ? '<span class="live-badge" title="Imported from or marked synced with Linklings">✓ Linklings</span>'
+                      : '<span class="key-badge" title="Starred in this app — not yet marked in Linklings">New in App</span>'}
                     ${hasConf ? '<span class="conflict-badge">⚠ Overlap</span>' : ''}
                   </div>
                   <button class="star-btn starred" data-action="${e.kind === 'paper' ? 'star-paper' : 'star-session'}" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''} type="button" title="Remove from My Plan">★</button>
@@ -841,6 +871,10 @@
                 </div>
                 ${subNote}
                 ${hasConf ? `<div style="font-size:12px;color:var(--conflict);font-weight:600;">Overlaps with: ${escHtml(conflicts.slice(0, 2).join('; '))}${conflicts.length > 2 ? ` +${conflicts.length - 2} more` : ''}</div>` : ''}
+                <div class="card-footer">
+                  <a class="expand-papers-btn" href="${escHtml(e.url)}" target="_blank" rel="noopener" style="text-decoration:none;">Open on Linklings ↗</a>
+                  <button class="details-link-btn" data-action="toggle-synced" data-key="${escHtml(e.key)}" type="button">${isSynced ? 'Mark Unsynced' : '✓ Mark Synced'}</button>
+                </div>
               </article>`;
             }).join('')}
           </div>
@@ -850,6 +884,13 @@
     }
 
     els.mainContent.innerHTML = toolbar + conflictBanner + bodyHtml;
+
+    els.mainContent.querySelectorAll('[data-my-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.myFilter = btn.dataset.myFilter;
+        render();
+      });
+    });
 
     const expBtn = $('exportIcsBtn');
     if (expBtn) expBtn.addEventListener('click', () => exportIcs(entries, 'sa2026-my-schedule.ics'));
@@ -861,6 +902,8 @@
     if (emptyBrowse) emptyBrowse.addEventListener('click', () => setView('list'));
     const showAllBtn = $('showAllMyDaysBtn');
     if (showAllBtn) showAllBtn.addEventListener('click', () => { state.day = 'all'; render(); });
+    const showAllFilterBtn = $('showAllMyFilterBtn');
+    if (showAllFilterBtn) showAllFilterBtn.addEventListener('click', () => { state.myFilter = 'all'; render(); });
     const copyBtn = $('copyBackupBtn');
     if (copyBtn) copyBtn.addEventListener('click', copyBackupLink);
     const clearBtn = $('clearPlanBtn');
@@ -868,6 +911,7 @@
       clearBtn.addEventListener('click', () => {
         if (confirm(`Remove all ${entries.length} items from My Plan?`)) {
           state.saved.clear();
+          state.synced.clear();
           persistSaved();
           updateSavedIndicators();
           render();
@@ -1448,6 +1492,7 @@
 
         if (foundKey) {
           state.saved.add(foundKey);
+          state.synced.add(foundKey);
           matched++;
         }
       }
@@ -1456,7 +1501,7 @@
       updateSavedIndicators();
       render();
       showToast(matched > 0
-        ? `Imported ${matched} of ${events.length} calendar events into My Plan!`
+        ? `Imported & marked ${matched} of ${events.length} events as synced with Linklings!`
         : `No matching SIGGRAPH Asia 2026 events found in ${file.name}`);
     };
     reader.readAsText(file);
@@ -1724,6 +1769,20 @@
         target.classList.toggle('active', nowStarred);
         target.textContent = nowStarred ? '★ Session' : '☆ Session';
         render();
+      } else if (action === 'toggle-synced') {
+        e.stopPropagation();
+        const k = target.dataset.key;
+        if (k) {
+          if (state.synced.has(k)) {
+            state.synced.delete(k);
+            showToast('Marked as unsynced (New in App)');
+          } else {
+            state.synced.add(k);
+            showToast('Marked as synced with Linklings ✓');
+          }
+          persistSaved();
+          render();
+        }
       } else if (action === 'ff-toggle-abs') {
         const card = target.closest('.ff-paper-card');
         if (card) card.classList.toggle('show-abs');

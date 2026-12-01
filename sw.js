@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sa2026-schedule-v4';
+const CACHE_NAME = 'sa2026-schedule-v5';
 const ASSETS = [
   './',
   './index.html',
