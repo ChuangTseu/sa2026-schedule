@@ -6,9 +6,10 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.4';
+  const APP_VERSION = 'v1.5';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
+  const ATTENDED_KEY = 'sa2026_attended_v1';
   const THEME_KEY = 'sa2026_theme_v1';
   const MYT_OFFSET_MS = 8 * 60 * 60 * 1000;
 
@@ -53,7 +54,8 @@
     presLookup: new Map(), // "sessRecId::presId" -> { session, pres }
     saved: new Set(), // "s:<sessRecId>" or "p:<sessRecId>::<presId>"
     synced: new Set(), // keys imported from Linklings .ics or manually marked synced
-    myFilter: 'all', // 'all' | 'unsynced' | 'synced'
+    attended: new Set(), // keys marked as attended ("s:..." or "p:...")
+    myFilter: 'all', // 'all' | 'unsynced' | 'synced' | 'attended'
     expandedCards: new Set(),
     day: '2026-12-01',
     view: 'list', // 'list' | 'timeline' | 'my'
@@ -191,6 +193,11 @@
         const arrS = JSON.parse(rawSync);
         if (Array.isArray(arrS)) arrS.forEach((k) => state.synced.add(k));
       }
+      const rawAtt = localStorage.getItem(ATTENDED_KEY);
+      if (rawAtt) {
+        const arrA = JSON.parse(rawAtt);
+        if (Array.isArray(arrA)) arrA.forEach((k) => state.attended.add(k));
+      }
     } catch (_) {}
 
     // Check URL hash #plan=... for shared/backup schedule
@@ -221,6 +228,7 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify([...state.saved]));
       localStorage.setItem(SYNCED_KEY, JSON.stringify([...state.synced]));
+      localStorage.setItem(ATTENDED_KEY, JSON.stringify([...state.attended]));
     } catch (_) {}
   }
 
@@ -246,6 +254,19 @@
     updateSavedIndicators();
   }
 
+  function toggleAttended(key) {
+    if (state.attended.has(key)) {
+      state.attended.delete(key);
+      persistSaved();
+      showToast('Unmarked as attended');
+      return false;
+    }
+    state.attended.add(key);
+    persistSaved();
+    showToast('Marked as attended ✓');
+    return true;
+  }
+
   function getSessionSaveState(sess) {
     const whole = state.saved.has(`s:${sess.id}`);
     let childCount = 0;
@@ -255,13 +276,22 @@
     return { whole, childCount, any: whole || childCount > 0 };
   }
 
+  function getSessionAttendState(sess) {
+    const whole = state.attended.has(`s:${sess.id}`);
+    let childCount = 0;
+    for (const p of sess.presentations) {
+      if (state.attended.has(`p:${sess.id}::${p.id}`)) childCount++;
+    }
+    return { whole, childCount, any: whole || childCount > 0 };
+  }
+
   /* ------------------------------------------------------------------------
      Conflict Detection across My Plan
      ------------------------------------------------------------------------ */
 
-  function getMyPlanEntries() {
+  function buildEntriesFromKeys(keyIterable) {
     const entries = [];
-    for (const key of state.saved) {
+    for (const key of keyIterable) {
       if (key.startsWith('s:')) {
         const sid = key.slice(2);
         const s = state.sessionById.get(sid);
@@ -307,6 +337,44 @@
     }
     entries.sort((a, b) => (a.date.localeCompare(b.date) || a.startMin - b.startMin || a.endMin - b.endMin));
     return entries;
+  }
+
+  function getMyPlanEntries() {
+    return buildEntriesFromKeys(state.saved);
+  }
+
+  function getAttendedEntries() {
+    return buildEntriesFromKeys(state.attended);
+  }
+
+  function copyAttendedRecap() {
+    const list = getAttendedEntries();
+    if (!list.length) return;
+    const dayLabels = new Map(state.data.meta.days.map((d) => [d.date, d.full]));
+    const byDay = new Map();
+    for (const e of list) {
+      if (!byDay.has(e.date)) byDay.set(e.date, []);
+      byDay.get(e.date).push(e);
+    }
+    const md = ['# SIGGRAPH Asia 2026 — Attended Sessions & Papers\n'];
+    for (const [date, items] of byDay.entries()) {
+      md.push(`## ${dayLabels.get(date) || date}`);
+      for (const e of items) {
+        const timeStr = `${fmtMin(e.startMin)}–${fmtMin(e.endMin)}`;
+        const insts = e.kind === 'paper' && e.pres && e.pres.institutions.length
+          ? ` — *${e.pres.institutions.slice(0, 3).join(', ')}*`
+          : '';
+        const sessionNote = e.kind === 'paper' ? ` *(in ${e.session.title})*` : '';
+        md.push(`- **${timeStr}** · [${e.title}](${e.url}) (${e.type}${e.room ? `, ${e.room}` : ''})${sessionNote}${insts}`);
+      }
+      md.push('');
+    }
+    const text = md.join('\n');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => showToast(`Copied Markdown recap (${list.length} attended)!`));
+    } else {
+      prompt('Copy your attended recap (Markdown):', text);
+    }
   }
 
   function computeConflicts(entries) {
@@ -528,6 +596,7 @@
 
   function renderSessionCard(s, tokens, now, conflictsByKey) {
     const saveState = getSessionSaveState(s);
+    const attendState = getSessionAttendState(s);
     const conflictList = conflictsByKey.get(`s:${s.id}`) || [];
     const hasConflict = conflictList.length > 0;
 
@@ -554,15 +623,19 @@
     const instLine = (s.institutions || []).slice(0, 4).join(' · ')
       + ((s.institutions || []).length > 4 ? ` +${s.institutions.length - 4}` : '');
 
-    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)}" data-session-id="${escHtml(s.id)}">
+    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)}" data-session-id="${escHtml(s.id)}">
       <div class="card-top">
         <div class="card-meta-badges">
           <span class="type-badge">${escHtml(s.type)}</span>
           ${s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : ''}
+          ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : (attendState.childCount > 0 ? `<span class="live-badge">✓ ${attendState.childCount} Attended</span>` : '')}
           ${isLive ? '<span class="live-badge">● LIVE</span>' : (isSoon ? `<span class="live-badge">IN ${minsUntil}M</span>` : '')}
           ${hasConflict ? `<span class="conflict-badge" title="Overlaps with: ${escHtml(conflictList.join(', '))}">Conflict</span>` : ''}
         </div>
-        <button class="star-btn ${starClass}" data-action="star-session" data-sid="${escHtml(s.id)}" type="button" title="${escHtml(starTitle)}" aria-label="${escHtml(starTitle)}">${starSymbol}</button>
+        <div class="card-actions">
+          <button class="attend-btn ${attendState.whole ? 'attended' : ''}" data-action="toggle-attended" data-key="s:${escHtml(s.id)}" type="button" title="${attendState.whole ? 'Unmark as attended' : 'Mark session as attended'}" aria-label="Mark attended">✓</button>
+          <button class="star-btn ${starClass}" data-action="star-session" data-sid="${escHtml(s.id)}" type="button" title="${escHtml(starTitle)}" aria-label="${escHtml(starTitle)}">${starSymbol}</button>
+        </div>
       </div>
 
       <h3 class="card-title" data-action="open-drawer" data-sid="${escHtml(s.id)}">${highlightText(s.title, tokens)}</h3>
@@ -578,7 +651,9 @@
 
       ${showInlinePapers ? `<div class="inline-papers">
         ${papersToShow.map((p) => {
-          const pStarred = state.saved.has(`p:${s.id}::${p.id}`);
+          const pKey = `p:${s.id}::${p.id}`;
+          const pStarred = state.saved.has(pKey);
+          const pAttended = state.attended.has(pKey);
           const pAuthors = (p.presenters || []).slice(0, 4).map((x) => x.name).join(', ') + ((p.presenters || []).length > 4 ? ' et al.' : '');
           const pInsts = (p.institutions || []).slice(0, 3).join(' · ');
           const isMatch = tokens.length > 0 && tokens.every((t) => p._search.includes(t));
@@ -589,7 +664,10 @@
               <div class="mini-paper-title" data-action="open-drawer" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}">${highlightText(p.title, tokens)}</div>
               <div class="mini-paper-meta">${highlightText(pAuthors, tokens)}${pInsts ? ` — ${highlightText(pInsts, tokens)}` : ''}</div>
             </div>
-            <button class="mini-star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this individual paper">${pStarred ? '★' : '☆'}</button>
+            <div class="card-actions">
+              <button class="mini-attend-btn ${pAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(pKey)}" type="button" title="${pAttended ? 'Unmark attended' : 'Mark paper attended'}">✓</button>
+              <button class="mini-star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this individual paper">${pStarred ? '★' : '☆'}</button>
+            </div>
           </div>`;
         }).join('')}
       </div>` : ''}
@@ -705,9 +783,11 @@
           const width = Math.max(44, ((s.endMin - s.startMin) / 60) * pxPerHour - 3);
           const top = 6 + rIdx * rowH;
           const saveState = getSessionSaveState(s);
+          const attendState = getSessionAttendState(s);
           const pCnt = s.presentations.length ? ` · ${s.presentations.length} talks` : '';
+          const prefix = `${attendState.any ? '✓ ' : ''}${saveState.any ? '★ ' : ''}`;
           blocks.push(`<div class="tl-block ${saveState.any ? 'is-starred' : ''}" style="left:${left}px;width:${width}px;top:${top}px;--cat-color:${catColor(s.type)}" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="${escHtml(s.title)} (${fmtMin(s.startMin)}–${fmtMin(s.endMin)})">
-            <div class="tl-block-title">${saveState.any ? '★ ' : ''}${escHtml(s.title)}</div>
+            <div class="tl-block-title">${prefix}${escHtml(s.title)}</div>
             <div class="tl-block-sub">${fmtMin(s.startMin)}–${fmtMin(s.endMin)} · ${escHtml(s.type)}${pCnt}</div>
           </div>`);
         });
@@ -773,9 +853,13 @@
 
   function renderMyScheduleView() {
     const entries = getMyPlanEntries();
-    const dayFiltered = state.day === 'all' ? entries : entries.filter((e) => e.date === state.day);
+    const attendedEntries = getAttendedEntries();
     const unsyncedTotal = entries.filter((e) => !state.synced.has(e.key)).length;
     const syncedTotal = entries.length - unsyncedTotal;
+    const attendedTotal = attendedEntries.length;
+
+    const baseEntries = state.myFilter === 'attended' ? attendedEntries : entries;
+    const dayFiltered = state.day === 'all' ? baseEntries : baseEntries.filter((e) => e.date === state.day);
     const filtered = dayFiltered.filter((e) => {
       if (state.myFilter === 'unsynced') return !state.synced.has(e.key);
       if (state.myFilter === 'synced') return state.synced.has(e.key);
@@ -788,29 +872,31 @@
       <div class="my-toolbar">
         <div class="my-toolbar-info">
           <h2>My SIGGRAPH Asia Plan</h2>
-          <p>Stored 100% locally in your browser. <strong>${entries.length}</strong> saved · <strong>${syncedTotal}</strong> in Linklings · <strong>${unsyncedTotal}</strong> new in app.</p>
+          <p><strong>${entries.length}</strong> saved · <strong>${attendedTotal}</strong> attended · <strong>${syncedTotal}</strong> in Linklings · <strong>${unsyncedTotal}</strong> new.</p>
         </div>
         <div class="my-actions">
           <button class="primary-btn" id="exportIcsBtn" type="button" ${entries.length ? '' : 'disabled'}>↓ Export .ics</button>
           <button class="secondary-btn" id="importIcsBtn" type="button">↑ Import Linklings .ics</button>
           <a class="secondary-btn" href="https://sa2026.conference-schedule.org/my-schedule/" target="_blank" rel="noopener" style="text-decoration:none;">Linklings My Schedule ↗</a>
+          ${attendedTotal > 0 ? `<button class="secondary-btn" id="copyRecapBtn" type="button">📋 Copy Attended Recap (.md)</button>` : ''}
           <button class="secondary-btn" id="copyBackupBtn" type="button" ${entries.length ? '' : 'disabled'}>⧉ Copy Backup Link</button>
           ${entries.length ? '<button class="text-btn" id="clearPlanBtn" type="button">Clear All</button>' : ''}
         </div>
       </div>
-      ${entries.length ? `<div class="quick-chips" style="margin-bottom:14px;">
+      ${(entries.length || attendedTotal) ? `<div class="quick-chips" style="margin-bottom:14px;">
         <button class="qchip ${state.myFilter === 'all' ? 'active' : ''}" data-my-filter="all" type="button">All Saved (${entries.length})</button>
+        <button class="qchip live-chip ${state.myFilter === 'attended' ? 'active' : ''}" data-my-filter="attended" type="button">✓ Attended (${attendedTotal})</button>
         <button class="qchip ${state.myFilter === 'unsynced' ? 'active' : ''}" data-my-filter="unsynced" type="button">New · Not in Linklings (${unsyncedTotal})</button>
         <button class="qchip ${state.myFilter === 'synced' ? 'active' : ''}" data-my-filter="synced" type="button">✓ In Linklings (${syncedTotal})</button>
         ${unsyncedTotal > 0 ? `<button class="qchip" id="markAllSyncedBtn" type="button" title="Mark all currently saved items as already in Linklings">✓ Mark All Synced</button>` : ''}
       </div>` : ''}`;
 
-    const conflictBanner = conflictsByKey.size > 0
+    const conflictBanner = state.myFilter !== 'attended' && conflictsByKey.size > 0
       ? `<div class="conflict-banner"><span aria-hidden="true">⚠</span><span>You have <strong>${conflictsByKey.size}</strong> overlapping starred items across your schedule — flagged in red below so you can decide which room to prioritize.</span></div>`
       : '';
 
     let bodyHtml = '';
-    if (!entries.length) {
+    if (!entries.length && !attendedTotal) {
       bodyHtml = `<div class="empty-state">
         <h3>Your plan is empty</h3>
         <p>Tap the <strong>☆</strong> icon on any session or individual paper to build your personal agenda — or export your <code>.ics</code> from Linklings and import it right here!</p>
@@ -822,10 +908,12 @@
       </div>`;
     } else if (!filtered.length) {
       bodyHtml = `<div class="empty-state">
-        <h3>${state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day'}</h3>
-        <p>${state.myFilter === 'unsynced'
-          ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
-          : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`}</p>
+        <h3>${state.myFilter === 'attended' ? 'No attended sessions yet' : (state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day')}</h3>
+        <p>${state.myFilter === 'attended'
+          ? (attendedTotal === 0 ? 'Tap the <strong>✓</strong> button on any session or paper you go to and it will appear here (plus unlock 1-tap Markdown trip recap export!).' : `You have ${attendedTotal} attended item${attendedTotal === 1 ? '' : 's'} on other days.`)
+          : (state.myFilter === 'unsynced'
+            ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
+            : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`)}</p>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
           ${state.day !== 'all' ? '<button class="secondary-btn" id="showAllMyDaysBtn" type="button">Show All Days</button>' : ''}
           ${state.myFilter !== 'all' ? '<button class="secondary-btn" id="showAllMyFilterBtn" type="button">Show All Saved</button>' : ''}
@@ -849,24 +937,30 @@
           <div class="cards-grid">
             ${list.map((e) => {
               const conflicts = conflictsByKey.get(e.key) || [];
-              const hasConf = conflicts.length > 0;
+              const hasConf = conflicts.length > 0 && state.myFilter !== 'attended';
+              const isStarred = state.saved.has(e.key);
               const isSynced = state.synced.has(e.key);
+              const isAttended = state.attended.has(e.key);
               const floorTag = shortFloor(e.floor);
               const subNote = e.kind === 'paper'
                 ? `<div class="card-insts">Paper in: ${escHtml(e.session.title)}</div>`
                 : (e.session.presentations.length ? `<div class="card-insts">Full session (${e.session.presentations.length} talks)</div>` : '');
 
-              return `<article class="session-card is-starred ${hasConf ? 'has-conflict' : ''}" style="--cat-color:${catColor(e.type)}">
+              return `<article class="session-card ${isStarred ? 'is-starred' : ''} ${isAttended ? 'is-attended' : ''} ${hasConf ? 'has-conflict' : ''}" style="--cat-color:${catColor(e.type)}">
                 <div class="card-top">
                   <div class="card-meta-badges">
                     <span class="type-badge">${escHtml(e.type)}</span>
                     ${e.kind === 'paper' ? '<span class="key-badge">Paper Pick</span>' : ''}
-                    ${isSynced
-                      ? '<span class="live-badge" title="Imported from or marked synced with Linklings">✓ Linklings</span>'
-                      : '<span class="key-badge" title="Starred in this app — not yet marked in Linklings">New in App</span>'}
+                    ${isAttended ? '<span class="live-badge">✓ Attended</span>' : ''}
+                    ${isStarred ? (isSynced
+                      ? '<span class="floor-pill" title="Imported from or marked synced with Linklings">✓ Linklings</span>'
+                      : '<span class="key-badge" title="Starred in this app — not yet marked in Linklings">New in App</span>') : ''}
                     ${hasConf ? '<span class="conflict-badge">⚠ Overlap</span>' : ''}
                   </div>
-                  <button class="star-btn starred" data-action="${e.kind === 'paper' ? 'star-paper' : 'star-session'}" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''} type="button" title="Remove from My Plan">★</button>
+                  <div class="card-actions">
+                    <button class="attend-btn ${isAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(e.key)}" type="button" title="${isAttended ? 'Unmark attended' : 'Mark as attended'}">✓</button>
+                    <button class="star-btn ${isStarred ? 'starred' : ''}" data-action="${e.kind === 'paper' ? 'star-paper' : 'star-session'}" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''} type="button" title="${isStarred ? 'Remove from My Plan' : 'Add to My Plan'}">${isStarred ? '★' : '☆'}</button>
+                  </div>
                 </div>
                 <h3 class="card-title" data-action="open-drawer" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''}>${escHtml(e.title)}</h3>
                 <div class="card-info-line">
@@ -877,7 +971,7 @@
                 ${hasConf ? `<div style="font-size:12px;color:var(--conflict);font-weight:600;">Overlaps with: ${escHtml(conflicts.slice(0, 2).join('; '))}${conflicts.length > 2 ? ` +${conflicts.length - 2} more` : ''}</div>` : ''}
                 <div class="card-footer">
                   <a class="expand-papers-btn" href="${escHtml(e.url)}" target="_blank" rel="noopener" style="text-decoration:none;">Open on Linklings ↗</a>
-                  <button class="details-link-btn" data-action="toggle-synced" data-key="${escHtml(e.key)}" type="button">${isSynced ? 'Mark Unsynced' : '✓ Mark Synced'}</button>
+                  ${isStarred ? `<button class="details-link-btn" data-action="toggle-synced" data-key="${escHtml(e.key)}" type="button">${isSynced ? 'Mark Unsynced' : '✓ Mark Synced'}</button>` : ''}
                 </div>
               </article>`;
             }).join('')}
@@ -905,6 +999,9 @@
         showToast(`Marked all ${entries.length} saved items as synced with Linklings ✓`);
       });
     }
+
+    const recapBtn = $('copyRecapBtn');
+    if (recapBtn) recapBtn.addEventListener('click', copyAttendedRecap);
 
     const expBtn = $('exportIcsBtn');
     if (expBtn) expBtn.addEventListener('click', () => exportIcs(entries, 'sa2026-my-schedule.ics'));
@@ -1086,11 +1183,13 @@
     state.drawerSessionId = sessId;
 
     const saveState = getSessionSaveState(s);
+    const attendState = getSessionAttendState(s);
     const dayObj = state.data.meta.days.find((d) => d.date === s.date);
     const isFF = isFastForwardSession(s);
 
     els.drawerBadges.innerHTML = `
       <span class="type-badge" style="--cat-color:${catColor(s.type)}">${escHtml(s.type)}</span>
+      ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : ''}
       ${isFF ? '<span class="key-badge">⚡ Rapid-Star Mode</span>' : (s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : '')}
       ${s.floor && s.floor !== 'Other' ? `<span class="floor-pill">${escHtml(s.floor)}</span>` : ''}
     `;
@@ -1109,7 +1208,9 @@
           <h4 class="drawer-section-title">Papers &amp; Talks (${s.presentations.length})</h4>
           <div style="display:flex;flex-direction:column;gap:10px;margin-top:8px;">
             ${s.presentations.map((p) => {
-              const pStarred = state.saved.has(`p:${s.id}::${p.id}`);
+              const pKey = `p:${s.id}::${p.id}`;
+              const pStarred = state.saved.has(pKey);
+              const pAttended = state.attended.has(pKey);
               const isFocus = highlightPresId && p.id === highlightPresId;
               const authorHtml = (p.presenters || []).map((a) => {
                 const inst = a.insts && a.insts.length ? ` <span class="drawer-paper-inst">(${escHtml(a.insts.join(', '))})</span>` : '';
@@ -1120,11 +1221,14 @@
                 <div class="drawer-paper-top">
                   ${p.image ? `<img class="drawer-paper-img" src="${escHtml(p.image)}" alt="" loading="lazy" />` : ''}
                   <div style="flex:1;min-width:0;">
-                    <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT</div>
+                    <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT${pAttended ? ' · <span style="color:var(--live)">✓ Attended</span>' : ''}</div>
                     <div class="drawer-paper-title">${escHtml(p.title)}</div>
                     ${authorHtml ? `<div class="drawer-paper-authors">${authorHtml}</div>` : ''}
                   </div>
-                  <button class="star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this paper">${pStarred ? '★' : '☆'}</button>
+                  <div class="card-actions">
+                    <button class="attend-btn ${pAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(pKey)}" type="button" title="${pAttended ? 'Unmark attended' : 'Mark paper attended'}">✓</button>
+                    <button class="star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this paper">${pStarred ? '★' : '☆'}</button>
+                  </div>
                 </div>
                 ${p.abstract ? `<div class="drawer-paper-abstract">${escHtml(p.abstract)}</div>` : ''}
                 <div style="display:flex;gap:10px;align-items:center;font-size:12px;">
@@ -1186,7 +1290,10 @@
         <button class="${saveState.whole ? 'secondary-btn' : 'primary-btn'}" data-action="star-session" data-sid="${escHtml(s.id)}" type="button">
           ${saveState.whole ? '★ Saved in My Plan' : '☆ Add Session to My Plan'}
         </button>
-        <button class="secondary-btn" id="drawerExportIcsBtn" type="button">↓ Add to Calendar (.ics)</button>
+        <button class="secondary-btn" data-action="toggle-attended" data-key="s:${escHtml(s.id)}" type="button" ${attendState.whole ? 'style="background:var(--live-soft);border-color:color-mix(in srgb, var(--live) 55%, var(--border));color:var(--live);"' : ''}>
+          ${attendState.whole ? '✓ Attended' : '✓ Mark Attended'}
+        </button>
+        <button class="secondary-btn" id="drawerExportIcsBtn" type="button">↓ .ics</button>
         <a class="secondary-btn" href="${escHtml(s.url)}" target="_blank" rel="noopener">Official Page ↗</a>
       </div>
 
@@ -1811,6 +1918,18 @@
         target.classList.toggle('active', nowStarred);
         target.textContent = nowStarred ? '★ Session' : '☆ Session';
         render();
+      } else if (action === 'toggle-attended') {
+        e.stopPropagation();
+        const k = target.dataset.key;
+        if (k) {
+          toggleAttended(k);
+          render();
+          if (state.drawerSessionId) {
+            const scrollY = els.drawerBody.scrollTop;
+            openDrawer(state.drawerSessionId);
+            els.drawerBody.scrollTop = scrollY;
+          }
+        }
       } else if (action === 'toggle-synced') {
         e.stopPropagation();
         const k = target.dataset.key;

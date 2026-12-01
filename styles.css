@@ -1744,6 +1744,67 @@ mark {
   padding-bottom: calc(36px + env(safe-area-inset-bottom, 0px));
 }
 
+.card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.attend-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  transition: all 0.13s ease;
+}
+
+.attend-btn:hover {
+  border-color: var(--live);
+  color: var(--live);
+  background: var(--live-soft);
+}
+
+.attend-btn.attended {
+  background: var(--live-soft);
+  border-color: color-mix(in srgb, var(--live) 55%, var(--border));
+  color: var(--live);
+}
+
+.mini-attend-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-3);
+  font-size: 12.5px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.mini-attend-btn:hover,
+.mini-attend-btn.attended {
+  color: var(--live);
+  border-color: color-mix(in srgb, var(--live) 55%, var(--border));
+  background: var(--live-soft);
+}
+
+.session-card.is-attended {
+  border-color: color-mix(in srgb, var(--live) 45%, var(--border));
+}
+
 /* ==========================================================================
    Toast Notification
    ========================================================================== */
