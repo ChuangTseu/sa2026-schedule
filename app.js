@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.7';
+  const APP_VERSION = 'v1.7.1';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -2062,7 +2062,23 @@
     }
 
     const verEl = $('appVersion');
-    if (verEl) verEl.textContent = APP_VERSION;
+    if (verEl) {
+      verEl.textContent = APP_VERSION;
+      verEl.addEventListener('click', async () => {
+        showToast('Checking for latest version…');
+        try {
+          if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map((r) => r.update()));
+          }
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+        } catch (_) {}
+        location.reload();
+      });
+    }
 
     try {
       let data = window.__SA2026_DATA__ || null;

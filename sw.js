@@ -1,9 +1,9 @@
-const CACHE_NAME = 'sa2026-schedule-v11';
+const CACHE_NAME = 'sa2026-schedule-v12';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './app.js',
+  './styles.css?v=1.7.1',
+  './app.js?v=1.7.1',
   './manifest.json',
   './icon.svg',
   './data/schedule.json',
@@ -11,7 +11,15 @@ const ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        ASSETS.map((u) =>
+          fetch(new Request(u, { cache: 'no-cache' }))
+            .then((r) => (r.ok ? cache.put(u, r) : null))
+            .catch(() => null)
+        )
+      )
+    ).then(() => self.skipWaiting())
   );
 });
 
@@ -28,10 +36,11 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
 
-  // Network-first with instant offline cache fallback for same-origin app & data
+  // Network-first with ETag revalidation (bypasses GitHub Pages 10-min HTTP max-age!)
+  // and instant offline cache fallback when disconnected
   if (url.origin === self.location.origin) {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request, { cache: 'no-cache' }))
         .then((resp) => {
           if (resp && resp.ok) {
             const copy = resp.clone();
