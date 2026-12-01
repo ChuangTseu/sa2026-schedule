@@ -462,11 +462,26 @@
 
   function renderAgendaList(sessions, tokens, conflictsByKey) {
     if (!sessions.length) {
+      let otherDayNote = '';
+      if (state.day !== 'all' && tokens.length) {
+        const otherMatches = state.data.sessions.filter(
+          (s) => s.date !== state.day && tokens.every((t) => s._search.includes(t))
+        ).length;
+        if (otherMatches > 0) {
+          otherDayNote = `<p>Found <strong>${otherMatches}</strong> match${otherMatches === 1 ? '' : 'es'} on other conference days.</p>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+            <button class="primary-btn" id="emptyAllDaysBtn" type="button">Search All Days (${otherMatches})</button>
+            <button class="secondary-btn" id="emptyResetBtn" type="button">Reset Filters</button>
+          </div>`;
+        }
+      }
       els.mainContent.innerHTML = `<div class="empty-state">
-        <h3>No matching sessions</h3>
-        <p>Try clearing your search query, switching to <strong>All Days</strong>, or relaxing one of the active filters.</p>
-        <button class="secondary-btn" id="emptyResetBtn" type="button">Reset Filters</button>
+        <h3>No matching sessions${state.day !== 'all' ? ' on this day' : ''}</h3>
+        ${otherDayNote || `<p>Try clearing your search query, switching to <strong>All Days</strong>, or relaxing one of the active filters.</p>
+        <button class="secondary-btn" id="emptyResetBtn" type="button">Reset Filters</button>`}
       </div>`;
+      const allBtn = $('emptyAllDaysBtn');
+      if (allBtn) allBtn.addEventListener('click', () => { state.day = 'all'; render(); });
       const btn = $('emptyResetBtn');
       if (btn) btn.addEventListener('click', resetAllFilters);
       return;
@@ -1438,7 +1453,10 @@
       state.day = validDates.includes(now.date) ? now.date : '2026-12-01';
 
       const c = data.meta.counts || {};
-      els.dataMeta.textContent = `${c.sessions || data.sessions.length} sessions · ${c.presentations || 0} talks · ${c.abstracts || 0} abstracts`;
+      const parts = [`${c.sessions || data.sessions.length} sessions`, `${c.presentations || 0} talks`];
+      if (c.abstracts > 0) parts.push(`${c.abstracts} abstracts`);
+      else if (c.images > 0) parts.push(`${c.images} previews`);
+      els.dataMeta.textContent = parts.join(' · ');
 
       updateSavedIndicators();
       render();
