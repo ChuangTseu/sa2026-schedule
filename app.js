@@ -6,13 +6,15 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.8.4';
+  const APP_VERSION = 'v1.9';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
   const SKIPPED_KEY = 'sa2026_skipped_v1';
+  const HIDDEN_KEY = 'sa2026_hidden_v1';
   const THEME_KEY = 'sa2026_theme_v1';
   const MYT_OFFSET_MS = 8 * 60 * 60 * 1000;
+  const NOW_GRACE_MIN = 10;
 
   // Curated HSL accents per program type (balanced for both light & dark modes)
   const TYPE_COLORS = {
@@ -57,6 +59,8 @@
     synced: new Set(), // keys imported from Linklings .ics or manually marked synced
     attended: new Set(), // keys marked as attended ("s:..." or "p:...")
     skipped: new Set(), // starred keys marked as "Won't Go" (excluded from conflicts & upcoming)
+    hidden: new Set(), // session IDs hidden from Agenda & Timeline
+    showHiddenOnly: false,
     myFilter: 'all', // 'all' | 'upcoming' | 'attended' | 'skipped' | 'unsynced' | 'synced'
     expandedCards: new Set(),
     day: '2026-12-01',
@@ -206,6 +210,11 @@
         const arrSk = JSON.parse(rawSkip);
         if (Array.isArray(arrSk)) arrSk.forEach((k) => state.skipped.add(k));
       }
+      const rawHid = localStorage.getItem(HIDDEN_KEY);
+      if (rawHid) {
+        const arrH = JSON.parse(rawHid);
+        if (Array.isArray(arrH)) arrH.forEach((id) => state.hidden.add(id));
+      }
     } catch (_) {}
 
     // Check URL hash #plan=... for shared/backup schedule
@@ -238,7 +247,28 @@
       localStorage.setItem(SYNCED_KEY, JSON.stringify([...state.synced]));
       localStorage.setItem(ATTENDED_KEY, JSON.stringify([...state.attended]));
       localStorage.setItem(SKIPPED_KEY, JSON.stringify([...state.skipped]));
+      localStorage.setItem(HIDDEN_KEY, JSON.stringify([...state.hidden]));
     } catch (_) {}
+  }
+
+  function getEndedMinutesAgo(item, now) {
+    if (item.date !== now.date) return -1;
+    if (now.minutes >= item.endMin) return now.minutes - item.endMin;
+    return -1;
+  }
+
+  function toggleHidden(sessId) {
+    if (state.hidden.has(sessId)) {
+      state.hidden.delete(sessId);
+      if (state.hidden.size === 0) state.showHiddenOnly = false;
+      persistSaved();
+      showToast('Restored session to agenda');
+      return false;
+    }
+    state.hidden.add(sessId);
+    persistSaved();
+    showToast('Hidden from agenda — restore anytime via Hidden button');
+    return true;
   }
 
   function toggleSaveSession(sessId) {
@@ -489,6 +519,16 @@
     const out = [];
 
     for (const s of state.data.sessions) {
+      const isHid = state.hidden.has(s.id);
+      if (state.showHiddenOnly) {
+        if (!isHid) continue;
+        if (state.day !== 'all' && s.date !== state.day) continue;
+        if (tokens.length && !tokens.every((t) => s._search.includes(t))) continue;
+        out.push(s);
+        continue;
+      }
+
+      if (isHid) continue;
       if (state.day !== 'all' && s.date !== state.day) continue;
 
       if (state.starredOnly && !getSessionSaveState(s).any) continue;
@@ -506,10 +546,12 @@
       if (state.quick) {
         if (state.quick === 'now') {
           if (s.date !== now.date) continue;
-          // Happening right now OR starting within next 90 minutes
+          // Live, starting within 90m, OR ended within the last 10m grace window
           const isLive = s.startMin <= now.minutes && s.endMin > now.minutes;
           const isSoon = s.startMin > now.minutes && s.startMin <= now.minutes + 90;
-          if (!isLive && !isSoon) continue;
+          const endedAgo = getEndedMinutesAgo(s, now);
+          const isRecentEnd = endedAgo >= 0 && endedAgo <= NOW_GRACE_MIN;
+          if (!isLive && !isSoon && !isRecentEnd) continue;
         } else if (state.quick === 'keyevents') {
           if (!s.isKeyEvent) continue;
         } else if (QUICK_GROUPS[state.quick]) {
@@ -551,6 +593,7 @@
     const now = getMytNow();
     const counts = new Map();
     for (const s of state.data.sessions) {
+      if (state.hidden.has(s.id)) continue;
       if (state.hideAllDay && s._isAllDay && !state.query.trim()) continue;
       counts.set(s.date, (counts.get(s.date) || 0) + 1);
     }
@@ -580,11 +623,34 @@
      ------------------------------------------------------------------------ */
 
   function renderAgendaList(sessions, tokens, conflictsByKey) {
+    const hiddenBanner = state.showHiddenOnly
+      ? `<div class="hidden-banner">
+          <span><strong>Hidden Sessions</strong> (${state.hidden.size} hidden across conference) — tap <strong>Restore</strong> on any session to put it back in your Agenda &amp; Timeline.</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${state.day !== 'all' ? '<button class="secondary-btn" data-action="hidden-all-days" type="button" style="padding:5px 10px;font-size:12px;">All Days</button>' : ''}
+            <button class="secondary-btn" data-action="restore-all-hidden" type="button" style="padding:5px 10px;font-size:12px;">Restore All</button>
+            <button class="primary-btn" data-action="toggle-hidden-view" type="button" style="padding:5px 11px;font-size:12px;">← Back to Agenda</button>
+          </div>
+        </div>`
+      : '';
+
     if (!sessions.length) {
+      if (state.showHiddenOnly) {
+        els.mainContent.innerHTML = hiddenBanner + `<div class="empty-state">
+          <h3>No hidden sessions${state.day !== 'all' ? ' on this day' : ''}</h3>
+          <p>${state.hidden.size > 0 ? `You have ${state.hidden.size} hidden session${state.hidden.size === 1 ? '' : 's'} on other days.` : 'You have no hidden sessions.'}</p>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+            ${state.hidden.size > 0 && state.day !== 'all' ? '<button class="secondary-btn" data-action="hidden-all-days" type="button">Show All Hidden Days</button>' : ''}
+            <button class="primary-btn" data-action="toggle-hidden-view" type="button">← Back to Agenda</button>
+          </div>
+        </div>`;
+        return;
+      }
+
       let otherDayNote = '';
       if (state.day !== 'all' && tokens.length) {
         const otherMatches = state.data.sessions.filter(
-          (s) => s.date !== state.day && tokens.every((t) => s._search.includes(t))
+          (s) => !state.hidden.has(s.id) && s.date !== state.day && tokens.every((t) => s._search.includes(t))
         ).length;
         if (otherMatches > 0) {
           otherDayNote = `<p>Found <strong>${otherMatches}</strong> match${otherMatches === 1 ? '' : 'es'} on other conference days.</p>
@@ -617,7 +683,7 @@
       groups.get(gKey).items.push(s);
     }
 
-    const htmlParts = [];
+    const htmlParts = [hiddenBanner];
     for (const g of groups.values()) {
       const dayTag = state.day === 'all' ? `<span class="time-group-day">${escHtml(dayLabels.get(g.date) || g.date)}</span>` : '';
       htmlParts.push(`<section class="time-group">
@@ -638,12 +704,16 @@
   function renderSessionCard(s, tokens, now, conflictsByKey) {
     const saveState = getSessionSaveState(s);
     const attendState = getSessionAttendState(s);
+    const isHidden = state.hidden.has(s.id);
     const conflictList = conflictsByKey.get(`s:${s.id}`) || [];
     const hasConflict = conflictList.length > 0;
 
     const isLive = s.date === now.date && s.startMin <= now.minutes && s.endMin > now.minutes;
     const minsUntil = s.date === now.date ? s.startMin - now.minutes : -1;
     const isSoon = minsUntil > 0 && minsUntil <= 45;
+    const endedAgo = getEndedMinutesAgo(s, now);
+    const isRecentEnd = endedAgo >= 0 && endedAgo <= NOW_GRACE_MIN;
+    const isPast = s.date < now.date || (s.date === now.date && s.endMin <= now.minutes);
 
     const hasPapers = s.presentations && s.presentations.length > 0;
     const matchingPapers = tokens.length && hasPapers
@@ -670,16 +740,22 @@
       + ((s.institutions || []).length > 4 ? ` +${s.institutions.length - 4}` : '');
 
     const isSkipped = state.skipped.has(`s:${s.id}`);
-    const isPast = s.date < now.date || (s.date === now.date && s.endMin <= now.minutes);
+    const dimPast = isPast && !isRecentEnd && !isSkipped && !state.showHiddenOnly;
 
-    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)};${isPast && !isSkipped ? 'opacity:0.64;' : ''}" data-session-id="${escHtml(s.id)}">
+    let timeBadge = '';
+    if (isLive) timeBadge = '<span class="live-badge">● LIVE</span>';
+    else if (isSoon) timeBadge = `<span class="live-badge">IN ${minsUntil}M</span>`;
+    else if (isRecentEnd) timeBadge = `<span class="recent-ended-badge">${endedAgo === 0 ? 'Just ended' : `Ended ${endedAgo}m ago`}</span>`;
+    else if (isPast && !attendState.any && !isSkipped) timeBadge = '<span class="floor-pill">Ended</span>';
+
+    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)};${dimPast ? 'opacity:0.64;' : ''}" data-session-id="${escHtml(s.id)}">
       <div class="card-top">
         <div class="card-meta-badges">
           <span class="type-badge">${escHtml(s.type)}</span>
           ${s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : ''}
           ${isSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
           ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : (attendState.childCount > 0 ? `<span class="live-badge">✓ ${attendState.childCount} Attended</span>` : '')}
-          ${isLive ? '<span class="live-badge">● LIVE</span>' : (isSoon ? `<span class="live-badge">IN ${minsUntil}M</span>` : (isPast && !attendState.any && !isSkipped ? '<span class="floor-pill">Ended</span>' : ''))}
+          ${timeBadge}
           ${hasConflict ? `<span class="conflict-badge" title="Overlaps with: ${escHtml(conflictList.join(', '))}">Conflict</span>` : ''}
         </div>
         <div class="card-actions">
@@ -739,7 +815,10 @@
           ${state.expandedCards.has(s.id) ? '▾ Hide' : '▸ Show'} ${s.presentations.length} ${s.presentations.length === 1 ? 'talk' : 'papers/talks'}
           ${saveState.childCount > 0 ? ` (${saveState.childCount} ★)` : ''}
         </button>` : `<span style="font-size:11.5px;color:var(--ink-3);">${s.topics.slice(0, 2).map(escHtml).join(' · ')}</span>`)}
-        <button class="details-link-btn" data-action="open-drawer" data-sid="${escHtml(s.id)}" type="button">Details →</button>
+        <div style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;">
+          <button class="details-link-btn" data-action="toggle-hidden" data-sid="${escHtml(s.id)}" type="button" style="margin-left:0;${isHidden ? 'color:var(--accent);font-weight:700;' : ''}" title="${isHidden ? 'Restore session to Agenda & Timeline' : 'Hide session from Agenda & Timeline'}">${isHidden ? 'Restore' : 'Hide'}</button>
+          <button class="details-link-btn" data-action="open-drawer" data-sid="${escHtml(s.id)}" type="button" style="margin-left:0;">Details →</button>
+        </div>
       </div>
     </article>`;
   }
@@ -952,7 +1031,7 @@
 
   function renderMyScheduleView() {
     const now = getMytNow();
-    const isUpcoming = (e) => !state.skipped.has(e.key) && (e.date > now.date || (e.date === now.date && e.endMin > now.minutes));
+    const isUpcoming = (e) => !state.skipped.has(e.key) && (e.date > now.date || (e.date === now.date && (e.endMin + NOW_GRACE_MIN) >= now.minutes));
     const entries = getMyPlanEntries();
     const attendedEntries = getAttendedEntries();
     const upcomingTotal = entries.filter(isUpcoming).length;
@@ -1056,19 +1135,27 @@
               const isLive = !isSkipped && e.date === now.date && e.startMin <= now.minutes && e.endMin > now.minutes;
               const minsUntil = e.date === now.date ? e.startMin - now.minutes : -1;
               const isSoon = !isSkipped && minsUntil > 0 && minsUntil <= 60;
+              const endedAgo = getEndedMinutesAgo(e, now);
+              const isRecentEnd = !isSkipped && endedAgo >= 0 && endedAgo <= NOW_GRACE_MIN;
               const isPast = e.date < now.date || (e.date === now.date && e.endMin <= now.minutes);
               const floorTag = shortFloor(e.floor);
               const subNote = e.kind === 'paper'
                 ? `<div class="card-insts">Paper in: ${escHtml(e.session.title)}</div>`
                 : (e.session.presentations.length ? `<div class="card-insts">Full session (${e.session.presentations.length} talks)</div>` : '');
 
-              return `<article class="session-card ${isStarred && !isSkipped ? 'is-starred' : ''} ${isAttended ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${hasConf ? 'has-conflict' : ''}" style="--cat-color:${catColor(e.type)};${isPast && !isSkipped && state.myFilter === 'all' ? 'opacity:0.68;' : ''}">
+              let myTimeBadge = '';
+              if (isLive) myTimeBadge = '<span class="live-badge">● LIVE</span>';
+              else if (isSoon) myTimeBadge = `<span class="live-badge">IN ${minsUntil}M</span>`;
+              else if (isRecentEnd) myTimeBadge = `<span class="recent-ended-badge">${endedAgo === 0 ? 'Just ended' : `Ended ${endedAgo}m ago`}</span>`;
+              else if (isPast && !isAttended && !isSkipped) myTimeBadge = '<span class="floor-pill">Ended</span>';
+
+              return `<article class="session-card ${isStarred && !isSkipped ? 'is-starred' : ''} ${isAttended ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${hasConf ? 'has-conflict' : ''}" style="--cat-color:${catColor(e.type)};${isPast && !isRecentEnd && !isSkipped && state.myFilter === 'all' ? 'opacity:0.68;' : ''}">
                 <div class="card-top">
                   <div class="card-meta-badges">
                     <span class="type-badge">${escHtml(e.type)}</span>
                     ${e.kind === 'paper' ? '<span class="key-badge">Paper Pick</span>' : ''}
                     ${isSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
-                    ${isLive ? '<span class="live-badge">● LIVE</span>' : (isSoon ? `<span class="live-badge">IN ${minsUntil}M</span>` : (isPast && !isAttended && !isSkipped ? '<span class="floor-pill">Ended</span>' : ''))}
+                    ${myTimeBadge}
                     ${isAttended ? '<span class="live-badge">✓ Attended</span>' : ''}
                     ${isStarred ? (isSynced
                       ? '<span class="floor-pill" title="Imported from or marked synced with Linklings">✓ Linklings</span>'
@@ -1423,6 +1510,9 @@
         ${saveState.whole || sessSkipped ? `<button class="secondary-btn" data-action="toggle-skipped" data-key="s:${escHtml(s.id)}" type="button" ${sessSkipped ? 'style="border-style:dashed;opacity:0.85;"' : ''}>
           ${sessSkipped ? '✕ Won\'t Go (Undo)' : '✕ Won\'t Go'}
         </button>` : ''}
+        <button class="secondary-btn" data-action="toggle-hidden" data-sid="${escHtml(s.id)}" type="button">
+          ${state.hidden.has(s.id) ? 'Restore to Agenda' : 'Hide'}
+        </button>
         <button class="secondary-btn" id="drawerExportIcsBtn" type="button">↓ .ics</button>
         <a class="secondary-btn" href="${escHtml(s.url)}" target="_blank" rel="noopener">Official Page ↗</a>
       </div>
@@ -1803,6 +1893,7 @@
 
   function setView(view) {
     state.view = view;
+    if (view !== 'list') state.showHiddenOnly = false;
     document.querySelectorAll('.view-tab').forEach((btn) => {
       const active = btn.dataset.view === view;
       btn.classList.toggle('active', active);
@@ -1820,6 +1911,7 @@
     state.query = '';
     state.quick = '';
     state.starredOnly = false;
+    state.showHiddenOnly = false;
     state.type = '';
     state.topic = '';
     state.floor = '';
@@ -1853,10 +1945,13 @@
     const { sessions, tokens } = getFilteredSessions();
     const totalPres = sessions.reduce((acc, s) => acc + s.presentations.length, 0);
     const conflictsByKey = computeConflicts(getMyPlanEntries());
+    const hiddenBtnHtml = state.hidden.size > 0
+      ? `<button class="hidden-bar-btn ${state.showHiddenOnly ? 'active' : ''}" data-action="toggle-hidden-view" type="button">${state.showHiddenOnly ? '← Back to Agenda' : `Hidden (${state.hidden.size})`}</button>`
+      : '';
 
-    els.resultSummary.innerHTML = `Showing <strong>${sessions.length}</strong> session${sessions.length === 1 ? '' : 's'}${totalPres ? ` · <strong>${totalPres}</strong> individual talks/papers` : ''}`;
+    els.resultSummary.innerHTML = `${state.showHiddenOnly ? 'Viewing hidden: ' : 'Showing '}<strong>${sessions.length}</strong> session${sessions.length === 1 ? '' : 's'}${totalPres ? ` · <strong>${totalPres}</strong> talks` : ''}${hiddenBtnHtml}`;
 
-    if (state.view === 'timeline') {
+    if (state.view === 'timeline' && !state.showHiddenOnly) {
       renderTimelineView(sessions);
     } else {
       renderAgendaList(sessions, tokens, conflictsByKey);
@@ -2084,6 +2179,40 @@
             els.drawerBody.scrollTop = scrollY;
           }
         }
+      } else if (action === 'toggle-hidden') {
+        e.stopPropagation();
+        if (sid) {
+          toggleHidden(sid);
+          render();
+          if (state.drawerSessionId === sid) {
+            const scrollY = els.drawerBody.scrollTop;
+            openDrawer(sid);
+            els.drawerBody.scrollTop = scrollY;
+          }
+        }
+      } else if (action === 'toggle-hidden-view') {
+        e.stopPropagation();
+        state.showHiddenOnly = !state.showHiddenOnly;
+        if (state.showHiddenOnly && state.view !== 'list') {
+          state.view = 'list';
+          document.querySelectorAll('.view-tab').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.view === 'list');
+            btn.setAttribute('aria-selected', String(btn.dataset.view === 'list'));
+          });
+        }
+        render();
+      } else if (action === 'hidden-all-days') {
+        e.stopPropagation();
+        state.day = 'all';
+        render();
+      } else if (action === 'restore-all-hidden') {
+        e.stopPropagation();
+        const cnt = state.hidden.size;
+        state.hidden.clear();
+        state.showHiddenOnly = false;
+        persistSaved();
+        render();
+        showToast(`Restored all ${cnt} hidden session${cnt === 1 ? '' : 's'}`);
       } else if (action === 'toggle-synced') {
         e.stopPropagation();
         const k = target.dataset.key;
@@ -2121,6 +2250,7 @@
 
     els.mainContent.addEventListener('click', handleDelegatedClick);
     els.detailDrawer.addEventListener('click', handleDelegatedClick);
+    els.resultSummary.addEventListener('click', handleDelegatedClick);
 
     els.drawerCloseBtn.addEventListener('click', closeDrawer);
     els.drawerBackdrop.addEventListener('click', closeDrawer);
