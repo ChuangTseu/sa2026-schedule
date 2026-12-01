@@ -782,7 +782,7 @@
       </div>`;
 
     const conflictBanner = conflictsByKey.size > 0
-      ? `<div class="conflict-banner">⚠ You have <strong>${conflictsByKey.size}</strong> overlapping starred items across your schedule — flagged in red below so you can decide which room to prioritize.</div>`
+      ? `<div class="conflict-banner"><span aria-hidden="true">⚠</span><span>You have <strong>${conflictsByKey.size}</strong> overlapping starred items across your schedule — flagged in red below so you can decide which room to prioritize.</span></div>`
       : '';
 
     let bodyHtml = '';
@@ -1091,14 +1091,16 @@
             <button id="ffStarredOnlyBtn" class="qchip ${ffUi.starredOnly ? 'active' : ''}" type="button">★ Starred (${ffStats.starred})</button>
           </div>
           <div class="ff-controls-row">
-            <select id="ffDayFilter" class="filter-select" style="width:auto;height:32px;font-size:12px;">
-              <option value="all" ${ffUi.day === 'all' ? 'selected' : ''}>All Tech Paper Days (${ffStats.sessions} sessions)</option>
-              ${state.data.meta.days.filter((d) => d.date !== '2026-11-30').map((d) => `<option value="${d.date}" ${ffUi.day === d.date ? 'selected' : ''}>${escHtml(d.full)}</option>`).join('')}
-            </select>
+            <button class="qchip live-chip active" id="ffJumpNowBtn" type="button" style="font-size:11.5px;">● Jump to Now</button>
+            <button class="qchip" id="ffJumpLastBtn" type="button" style="font-size:11.5px;">↓ Last Starred</button>
             ${hasStageOrder ? `
               <button class="qchip ${ffUi.mode !== 'session' ? 'active' : ''}" id="ffModeStage" type="button" style="font-size:11.5px;">Stage Order</button>
               <button class="qchip ${ffUi.mode === 'session' ? 'active' : ''}" id="ffModeSession" type="button" style="font-size:11.5px;">By Session</button>
             ` : ''}
+            <select id="ffDayFilter" class="filter-select" style="width:auto;height:30px;font-size:11.5px;">
+              <option value="all" ${ffUi.day === 'all' ? 'selected' : ''}>All Days (${ffStats.sessions})</option>
+              ${state.data.meta.days.filter((d) => d.date !== '2026-11-30').map((d) => `<option value="${d.date}" ${ffUi.day === d.date ? 'selected' : ''}>${escHtml(d.label)}</option>`).join('')}
+            </select>
           </div>
         </div>
         <div id="ffListContainer"></div>`
@@ -1167,6 +1169,88 @@
     if (isFF) {
       const ffContainer = $('ffListContainer');
       renderFastForwardList(ffContainer);
+
+      const flashCard = (cardEl) => {
+        if (!cardEl) return;
+        cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        cardEl.classList.remove('ff-jump-flash');
+        void cardEl.offsetWidth;
+        cardEl.classList.add('ff-jump-flash');
+        setTimeout(() => cardEl.classList.remove('ff-jump-flash'), 1800);
+      };
+
+      const ensureUnfilteredIfMissing = (selector) => {
+        let el = selector ? ffContainer.querySelector(selector) : null;
+        if (el) return el;
+        if (ffUi.query || ffUi.day !== 'all' || ffUi.starredOnly) {
+          ffUi.query = '';
+          ffUi.day = 'all';
+          ffUi.starredOnly = false;
+          const inp = $('ffSearchInput');
+          if (inp) inp.value = '';
+          const daySel = $('ffDayFilter');
+          if (daySel) daySel.value = 'all';
+          renderFastForwardList(ffContainer);
+          el = selector ? ffContainer.querySelector(selector) : null;
+        }
+        return el;
+      };
+
+      $('ffJumpNowBtn').addEventListener('click', () => {
+        if (ffUi.query || ffUi.day !== 'all' || ffUi.starredOnly) {
+          ffUi.query = '';
+          ffUi.day = 'all';
+          ffUi.starredOnly = false;
+          const inp = $('ffSearchInput');
+          if (inp) inp.value = '';
+          const daySel = $('ffDayFilter');
+          if (daySel) daySel.value = 'all';
+          renderFastForwardList(ffContainer);
+        }
+        const cards = [...ffContainer.querySelectorAll('.ff-paper-card')];
+        if (!cards.length) return;
+        const now = getMytNow();
+        const dur = Math.max(1, s.endMin - s.startMin);
+        let frac = (now.minutes - s.startMin) / dur;
+        if (now.date < s.date || frac < 0) frac = 0;
+        if (now.date > s.date || frac > 1) frac = 1;
+        const idx = Math.min(cards.length - 1, Math.max(0, Math.floor(frac * cards.length)));
+        flashCard(cards[idx]);
+        showToast(`Estimated position: #${idx + 1} of ${cards.length} (${now.label} MYT)`);
+      });
+
+      $('ffJumpLastBtn').addEventListener('click', () => {
+        let lastKey = null;
+        try { lastKey = localStorage.getItem('sa2026_last_ff_star'); } catch (_) {}
+
+        let target = lastKey && state.saved.has(lastKey)
+          ? ensureUnfilteredIfMissing(`[data-ff-paper-card="${CSS.escape(lastKey)}"]`)
+          : null;
+
+        if (!target) {
+          // Fallback: jump to the furthest-down starred paper in the Fast Forward list
+          if (ffUi.query || ffUi.day !== 'all') {
+            ffUi.query = '';
+            ffUi.day = 'all';
+            const inp = $('ffSearchInput');
+            if (inp) inp.value = '';
+            const daySel = $('ffDayFilter');
+            if (daySel) daySel.value = 'all';
+            renderFastForwardList(ffContainer);
+          }
+          const starredCards = [...ffContainer.querySelectorAll('.ff-paper-card.is-starred')];
+          if (starredCards.length) {
+            target = starredCards[starredCards.length - 1];
+          }
+        }
+
+        if (target) {
+          flashCard(target);
+          showToast('Jumped to last starred paper');
+        } else {
+          showToast('No tech papers starred yet — tap ☆ on any paper first!');
+        }
+      });
 
       let ffTimer = null;
       const ffInput = $('ffSearchInput');
@@ -1467,6 +1551,10 @@
     document.documentElement.setAttribute('data-theme', theme);
     els.themeIcon.textContent = theme === 'dark' ? '☀' : '☾';
     localStorage.setItem(THEME_KEY, theme);
+    const barColor = theme === 'dark' ? '#111214' : '#F6F5F0';
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+      m.setAttribute('content', barColor);
+    });
   }
 
   function updateClock() {
@@ -1616,7 +1704,11 @@
         // Zero-scroll-jump rapid starring inside Fast Forward mode!
         e.stopPropagation();
         toggleSavePres(sid, pid);
-        const nowStarred = state.saved.has(`p:${sid}::${pid}`);
+        const pKey = `p:${sid}::${pid}`;
+        const nowStarred = state.saved.has(pKey);
+        if (nowStarred) {
+          try { localStorage.setItem('sa2026_last_ff_star', pKey); } catch (_) {}
+        }
         target.classList.toggle('starred', nowStarred);
         target.textContent = nowStarred ? '★' : '☆';
         const card = target.closest('.ff-paper-card');

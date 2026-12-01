@@ -1731,6 +1731,19 @@ mark {
   display: block;
 }
 
+.ff-paper-card.ff-jump-flash {
+  box-shadow: 0 0 0 2.5px var(--accent);
+  transition: box-shadow 0.25s ease;
+}
+
+.main-content {
+  padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+}
+
+.drawer-body {
+  padding-bottom: calc(36px + env(safe-area-inset-bottom, 0px));
+}
+
 /* ==========================================================================
    Toast Notification
    ========================================================================== */
