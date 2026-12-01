@@ -1185,9 +1185,22 @@ mark {
 }
 
 .tl-block.is-starred {
-  background: color-mix(in srgb, var(--star) 18%, var(--surface));
-  border-color: var(--star);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--star) 40%, transparent);
+  background: color-mix(in srgb, var(--cat-color, #666) 24%, var(--surface));
+  border-color: color-mix(in srgb, var(--cat-color, #666) 72%, var(--border));
+  border-left-width: 5px;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--cat-color, #666) 18%, transparent);
+}
+
+[data-theme="dark"] .tl-block.is-starred {
+  background: color-mix(in srgb, var(--cat-color, #888) 30%, var(--surface));
+  border-color: color-mix(in srgb, var(--cat-color, #888) 78%, var(--border));
+}
+
+.tl-star-pip {
+  color: var(--star);
+  font-size: 12px;
+  margin-right: 3px;
+  filter: drop-shadow(0 0.5px 0 rgba(0, 0, 0, 0.22));
 }
 
 .tl-block-title {
@@ -1220,7 +1233,7 @@ mark {
   height: 24px;
   margin-top: 4px;
   border-radius: 5px;
-  background: color-mix(in srgb, var(--bg) 52%, transparent);
+  background: color-mix(in srgb, var(--bg) 56%, transparent);
   overflow: hidden;
 }
 
@@ -1239,8 +1252,8 @@ mark {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  background: color-mix(in srgb, var(--cat-color, #777) 20%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--cat-color, #777) 35%, var(--border));
+  background: color-mix(in srgb, var(--cat-color, #777) 14%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--cat-color, #777) 28%, var(--border));
   color: var(--ink-2);
   cursor: pointer;
   transition: filter 0.12s, transform 0.1s;
@@ -1252,11 +1265,16 @@ mark {
 }
 
 .tl-subtalk.is-starred {
-  background: var(--star);
-  border-color: var(--star);
-  color: #16130e;
+  background: var(--cat-color, var(--accent));
+  border-color: color-mix(in srgb, var(--cat-color, var(--accent)) 85%, #000);
+  color: #ffffff;
   font-weight: 800;
   z-index: 2;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+
+.tl-subtalk.is-starred .tl-sub-star {
+  color: #FFE066;
 }
 
 .tl-subtalk.is-attended {
@@ -1268,7 +1286,7 @@ mark {
 }
 
 .tl-subtalk.is-starred.is-attended {
-  box-shadow: inset 0 0 0 1.5px var(--star);
+  box-shadow: inset 0 0 0 1.5px #FFE066;
 }
 
 .tl-subtalk-label {

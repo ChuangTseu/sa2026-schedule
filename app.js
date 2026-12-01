@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.8.3';
+  const APP_VERSION = 'v1.8.4';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -845,7 +845,7 @@
           const sessSkipped = state.skipped.has(`s:${s.id}`);
           const hasSub = s.presentations && s.presentations.length > 0;
           const pCnt = hasSub ? ` · ${s.presentations.length} talks` : '';
-          const prefix = `${sessSkipped ? '✕ ' : ''}${attendState.any ? '✓ ' : ''}${saveState.any ? '★ ' : ''}`;
+          const prefix = `${sessSkipped ? '✕ ' : ''}${attendState.any ? '✓ ' : ''}${saveState.any ? '<span class="tl-star-pip">★</span>' : ''}`;
 
           let subHtml = '';
           if (hasSub) {
@@ -872,7 +872,7 @@
               const segCls = pSkipped
                 ? 'is-skipped'
                 : `${pStarred ? 'is-starred' : ''} ${pAttended ? 'is-attended' : ''}`.trim();
-              const segPrefix = `${pSkipped ? '✕' : (pAttended ? '✓' : '')}${pStarred && !pSkipped ? '★' : ''}#${p.num}`;
+              const segPrefix = `${pSkipped ? '✕' : (pAttended ? '✓' : '')}${pStarred && !pSkipped ? '<span class="tl-sub-star">★</span>' : ''}#${p.num}`;
               const tip = `#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} · ${p.title}${pSkipped ? " (Won't Go)" : ''}`;
               return `<div class="tl-subtalk ${segCls}" style="left:${lPct.toFixed(2)}%;width:calc(${wPct.toFixed(2)}% - 2px);" data-action="open-drawer" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" title="${escHtml(tip)}">
                 <span>${segPrefix}</span>${showTitles ? `<span class="tl-subtalk-label">${escHtml(p.title)}</span>` : ''}
