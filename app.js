@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.8';
+  const APP_VERSION = 'v1.8.1';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -670,15 +670,16 @@
       + ((s.institutions || []).length > 4 ? ` +${s.institutions.length - 4}` : '');
 
     const isSkipped = state.skipped.has(`s:${s.id}`);
+    const isPast = s.date < now.date || (s.date === now.date && s.endMin <= now.minutes);
 
-    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)}" data-session-id="${escHtml(s.id)}">
+    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)};${isPast && !isSkipped ? 'opacity:0.64;' : ''}" data-session-id="${escHtml(s.id)}">
       <div class="card-top">
         <div class="card-meta-badges">
           <span class="type-badge">${escHtml(s.type)}</span>
           ${s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : ''}
           ${isSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
           ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : (attendState.childCount > 0 ? `<span class="live-badge">✓ ${attendState.childCount} Attended</span>` : '')}
-          ${isLive ? '<span class="live-badge">● LIVE</span>' : (isSoon ? `<span class="live-badge">IN ${minsUntil}M</span>` : '')}
+          ${isLive ? '<span class="live-badge">● LIVE</span>' : (isSoon ? `<span class="live-badge">IN ${minsUntil}M</span>` : (isPast && !attendState.any && !isSkipped ? '<span class="floor-pill">Ended</span>' : ''))}
           ${hasConflict ? `<span class="conflict-badge" title="Overlaps with: ${escHtml(conflictList.join(', '))}">Conflict</span>` : ''}
         </div>
         <div class="card-actions">
