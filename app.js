@@ -792,6 +792,7 @@
         <div class="my-actions">
           <button class="primary-btn" id="exportIcsBtn" type="button" ${entries.length ? '' : 'disabled'}>↓ Export .ics</button>
           <button class="secondary-btn" id="importIcsBtn" type="button">↑ Import Linklings .ics</button>
+          <a class="secondary-btn" href="https://sa2026.conference-schedule.org/my-schedule/" target="_blank" rel="noopener" style="text-decoration:none;">Linklings My Schedule ↗</a>
           <button class="secondary-btn" id="copyBackupBtn" type="button" ${entries.length ? '' : 'disabled'}>⧉ Copy Backup Link</button>
           ${entries.length ? '<button class="text-btn" id="clearPlanBtn" type="button">Clear All</button>' : ''}
         </div>
@@ -810,9 +811,10 @@
     if (!entries.length) {
       bodyHtml = `<div class="empty-state">
         <h3>Your plan is empty</h3>
-        <p>Tap the <strong>☆</strong> icon on any session or individual paper to build your personal agenda — or import the <code>.ics</code> file you already exported from the official Linklings site!</p>
+        <p>Tap the <strong>☆</strong> icon on any session or individual paper to build your personal agenda — or export your <code>.ics</code> from Linklings and import it right here!</p>
         <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
           <button class="primary-btn" id="emptyImportBtn" type="button">↑ Import Linklings .ics</button>
+          <a class="secondary-btn" href="https://sa2026.conference-schedule.org/my-schedule/" target="_blank" rel="noopener" style="text-decoration:none;">Open Linklings My Schedule ↗</a>
           <button class="secondary-btn" id="emptyBrowseBtn" type="button">Browse Schedule</button>
         </div>
       </div>`;
