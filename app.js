@@ -6,10 +6,11 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.7.1';
+  const APP_VERSION = 'v1.8';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
+  const SKIPPED_KEY = 'sa2026_skipped_v1';
   const THEME_KEY = 'sa2026_theme_v1';
   const MYT_OFFSET_MS = 8 * 60 * 60 * 1000;
 
@@ -55,7 +56,8 @@
     saved: new Set(), // "s:<sessRecId>" or "p:<sessRecId>::<presId>"
     synced: new Set(), // keys imported from Linklings .ics or manually marked synced
     attended: new Set(), // keys marked as attended ("s:..." or "p:...")
-    myFilter: 'all', // 'all' | 'upcoming' | 'attended' | 'unsynced' | 'synced'
+    skipped: new Set(), // starred keys marked as "Won't Go" (excluded from conflicts & upcoming)
+    myFilter: 'all', // 'all' | 'upcoming' | 'attended' | 'skipped' | 'unsynced' | 'synced'
     expandedCards: new Set(),
     day: '2026-12-01',
     view: 'list', // 'list' | 'timeline' | 'my'
@@ -199,6 +201,11 @@
         const arrA = JSON.parse(rawAtt);
         if (Array.isArray(arrA)) arrA.forEach((k) => state.attended.add(k));
       }
+      const rawSkip = localStorage.getItem(SKIPPED_KEY);
+      if (rawSkip) {
+        const arrSk = JSON.parse(rawSkip);
+        if (Array.isArray(arrSk)) arrSk.forEach((k) => state.skipped.add(k));
+      }
     } catch (_) {}
 
     // Check URL hash #plan=... for shared/backup schedule
@@ -230,6 +237,7 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify([...state.saved]));
       localStorage.setItem(SYNCED_KEY, JSON.stringify([...state.synced]));
       localStorage.setItem(ATTENDED_KEY, JSON.stringify([...state.attended]));
+      localStorage.setItem(SKIPPED_KEY, JSON.stringify([...state.skipped]));
     } catch (_) {}
   }
 
@@ -259,12 +267,31 @@
     if (state.attended.has(key)) {
       state.attended.delete(key);
       persistSaved();
+      updateSavedIndicators();
       showToast('Unmarked as attended');
       return false;
     }
     state.attended.add(key);
+    state.skipped.delete(key);
     persistSaved();
+    updateSavedIndicators();
     showToast('Marked as attended ✓');
+    return true;
+  }
+
+  function toggleSkipped(key) {
+    if (state.skipped.has(key)) {
+      state.skipped.delete(key);
+      persistSaved();
+      updateSavedIndicators();
+      showToast('Restored to planned schedule');
+      return false;
+    }
+    state.skipped.add(key);
+    state.attended.delete(key);
+    persistSaved();
+    updateSavedIndicators();
+    showToast("Marked Won't Go (kept starred to read later)");
     return true;
   }
 
@@ -370,9 +397,20 @@
       }
       md.push('');
     }
+    const skippedList = buildEntriesFromKeys([...state.skipped].filter((k) => state.saved.has(k)));
+    if (skippedList.length) {
+      md.push('## Watch / Read Later (Starred · Won\'t Go)');
+      for (const e of skippedList) {
+        const insts = e.kind === 'paper' && e.pres && e.pres.institutions.length
+          ? ` — *${e.pres.institutions.slice(0, 3).join(', ')}*`
+          : '';
+        md.push(`- [${e.title}](${e.url}) (${e.type})${insts}`);
+      }
+      md.push('');
+    }
     const text = md.join('\n');
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => showToast(`Copied Markdown recap (${list.length} attended)!`));
+      navigator.clipboard.writeText(text).then(() => showToast(`Copied Markdown recap (${list.length} attended${skippedList.length ? `, ${skippedList.length} read later` : ''})!`));
     } else {
       prompt('Copy your attended recap (Markdown):', text);
     }
@@ -380,8 +418,8 @@
 
   function computeConflicts(entries) {
     const conflictsByKey = new Map(); // key -> array of conflicting entry titles
-    // Ignore all-day passive items (> 4 hours like General Location / Exhibition) for conflict warnings
-    const timed = entries.filter((e) => (e.endMin - e.startMin) <= 240);
+    // Ignore all-day passive items (> 4 hours) AND items marked "Won't Go"
+    const timed = entries.filter((e) => (e.endMin - e.startMin) <= 240 && !state.skipped.has(e.key));
 
     for (let i = 0; i < timed.length; i++) {
       for (let j = i + 1; j < timed.length; j++) {
@@ -631,16 +669,20 @@
     const instLine = (s.institutions || []).slice(0, 4).join(' · ')
       + ((s.institutions || []).length > 4 ? ` +${s.institutions.length - 4}` : '');
 
-    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)}" data-session-id="${escHtml(s.id)}">
+    const isSkipped = state.skipped.has(`s:${s.id}`);
+
+    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)}" data-session-id="${escHtml(s.id)}">
       <div class="card-top">
         <div class="card-meta-badges">
           <span class="type-badge">${escHtml(s.type)}</span>
           ${s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : ''}
+          ${isSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
           ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : (attendState.childCount > 0 ? `<span class="live-badge">✓ ${attendState.childCount} Attended</span>` : '')}
           ${isLive ? '<span class="live-badge">● LIVE</span>' : (isSoon ? `<span class="live-badge">IN ${minsUntil}M</span>` : '')}
           ${hasConflict ? `<span class="conflict-badge" title="Overlaps with: ${escHtml(conflictList.join(', '))}">Conflict</span>` : ''}
         </div>
         <div class="card-actions">
+          ${saveState.whole || isSkipped ? `<button class="skip-btn ${isSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="s:${escHtml(s.id)}" type="button" title="${isSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred to read later)'}" aria-label="Won't go">✕</button>` : ''}
           <button class="attend-btn ${attendState.whole ? 'attended' : ''}" data-action="toggle-attended" data-key="s:${escHtml(s.id)}" type="button" title="${attendState.whole ? 'Unmark as attended' : 'Mark session as attended'}" aria-label="Mark attended">✓</button>
           <button class="star-btn ${starClass}" data-action="star-session" data-sid="${escHtml(s.id)}" type="button" title="${escHtml(starTitle)}" aria-label="${escHtml(starTitle)}">${starSymbol}</button>
         </div>
@@ -662,17 +704,19 @@
           const pKey = `p:${s.id}::${p.id}`;
           const pStarred = state.saved.has(pKey);
           const pAttended = state.attended.has(pKey);
+          const pSkipped = state.skipped.has(pKey);
           const pAuthors = (p.presenters || []).slice(0, 4).map((x) => x.name).join(', ') + ((p.presenters || []).length > 4 ? ' et al.' : '');
           const pInsts = (p.institutions || []).slice(0, 3).join(' · ');
           const isMatch = tokens.length > 0 && tokens.every((t) => p._search.includes(t));
-          return `<div class="mini-paper ${isMatch ? 'is-match' : ''}">
+          return `<div class="mini-paper ${isMatch ? 'is-match' : ''}" ${pSkipped ? 'style="opacity:0.58;border-style:dashed;"' : ''}>
             ${p.image ? `<img class="mini-paper-thumb" src="${escHtml(p.image)}" alt="" loading="lazy" />` : ''}
             <div class="mini-paper-body">
-              <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)}</div>
-              <div class="mini-paper-title" data-action="open-drawer" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}">${highlightText(p.title, tokens)}</div>
+              <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)}${pSkipped ? ' · ✕ Won\'t Go' : ''}</div>
+              <div class="mini-paper-title" data-action="open-drawer" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" ${pSkipped ? 'style="text-decoration:line-through;"' : ''}>${highlightText(p.title, tokens)}</div>
               <div class="mini-paper-meta">${highlightText(pAuthors, tokens)}${pInsts ? ` — ${highlightText(pInsts, tokens)}` : ''}</div>
             </div>
             <div class="card-actions">
+              ${pStarred || pSkipped ? `<button class="mini-skip-btn ${pSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="${escHtml(pKey)}" type="button" title="${pSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred)'}">✕</button>` : ''}
               <button class="mini-attend-btn ${pAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(pKey)}" type="button" title="${pAttended ? 'Unmark attended' : 'Mark paper attended'}">✓</button>
               <button class="mini-star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this individual paper">${pStarred ? '★' : '☆'}</button>
             </div>
@@ -793,9 +837,10 @@
           const top = 6 + rIdx * rowH;
           const saveState = getSessionSaveState(s);
           const attendState = getSessionAttendState(s);
+          const sessSkipped = state.skipped.has(`s:${s.id}`);
           const hasSub = s.presentations && s.presentations.length > 0;
           const pCnt = hasSub ? ` · ${s.presentations.length} talks` : '';
-          const prefix = `${attendState.any ? '✓ ' : ''}${saveState.any ? '★ ' : ''}`;
+          const prefix = `${sessSkipped ? '✕ ' : ''}${attendState.any ? '✓ ' : ''}${saveState.any ? '★ ' : ''}`;
 
           let subHtml = '';
           if (hasSub) {
@@ -818,9 +863,12 @@
               const pKey = `p:${s.id}::${p.id}`;
               const pStarred = state.saved.has(pKey);
               const pAttended = state.attended.has(pKey);
-              const segCls = `${pStarred ? 'is-starred' : ''} ${pAttended ? 'is-attended' : ''}`.trim();
-              const segPrefix = `${pAttended ? '✓' : ''}${pStarred ? '★' : ''}#${p.num}`;
-              const tip = `#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} · ${p.title}`;
+              const pSkipped = state.skipped.has(pKey);
+              const segCls = pSkipped
+                ? 'is-skipped'
+                : `${pStarred ? 'is-starred' : ''} ${pAttended ? 'is-attended' : ''}`.trim();
+              const segPrefix = `${pSkipped ? '✕' : (pAttended ? '✓' : '')}${pStarred && !pSkipped ? '★' : ''}#${p.num}`;
+              const tip = `#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} · ${p.title}${pSkipped ? " (Won't Go)" : ''}`;
               return `<div class="tl-subtalk ${segCls}" style="left:${lPct.toFixed(2)}%;width:calc(${wPct.toFixed(2)}% - 2px);" data-action="open-drawer" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" title="${escHtml(tip)}">
                 <span>${segPrefix}</span>${showTitles ? `<span class="tl-subtalk-label">${escHtml(p.title)}</span>` : ''}
               </div>`;
@@ -828,7 +876,7 @@
             subHtml = `<div class="tl-subtrack">${segs}</div>`;
           }
 
-          blocks.push(`<div class="tl-block ${hasSub ? 'has-subtalks' : ''} ${saveState.any ? 'is-starred' : ''}" style="left:${left}px;width:${width}px;top:${top}px;--cat-color:${catColor(s.type)}" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="${escHtml(s.title)} (${fmtMin(s.startMin)}–${fmtMin(s.endMin)})">
+          blocks.push(`<div class="tl-block ${hasSub ? 'has-subtalks' : ''} ${saveState.any && !sessSkipped ? 'is-starred' : ''} ${sessSkipped ? 'is-skipped' : ''}" style="left:${left}px;width:${width}px;top:${top}px;--cat-color:${catColor(s.type)}" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="${escHtml(s.title)} (${fmtMin(s.startMin)}–${fmtMin(s.endMin)})">
             <div>
               <div class="tl-block-title">${prefix}${escHtml(s.title)}</div>
               <div class="tl-block-sub">${fmtMin(s.startMin)}–${fmtMin(s.endMin)} · ${escHtml(s.type)}${pCnt}</div>
@@ -899,10 +947,11 @@
 
   function renderMyScheduleView() {
     const now = getMytNow();
-    const isUpcoming = (e) => e.date > now.date || (e.date === now.date && e.endMin > now.minutes);
+    const isUpcoming = (e) => !state.skipped.has(e.key) && (e.date > now.date || (e.date === now.date && e.endMin > now.minutes));
     const entries = getMyPlanEntries();
     const attendedEntries = getAttendedEntries();
     const upcomingTotal = entries.filter(isUpcoming).length;
+    const skippedTotal = entries.filter((e) => state.skipped.has(e.key)).length;
     const unsyncedTotal = entries.filter((e) => !state.synced.has(e.key)).length;
     const syncedTotal = entries.length - unsyncedTotal;
     const attendedTotal = attendedEntries.length;
@@ -911,6 +960,7 @@
     const dayFiltered = state.day === 'all' ? baseEntries : baseEntries.filter((e) => e.date === state.day);
     const filtered = dayFiltered.filter((e) => {
       if (state.myFilter === 'upcoming') return isUpcoming(e);
+      if (state.myFilter === 'skipped') return state.skipped.has(e.key);
       if (state.myFilter === 'unsynced') return !state.synced.has(e.key);
       if (state.myFilter === 'synced') return state.synced.has(e.key);
       return true;
@@ -922,13 +972,13 @@
       <div class="my-toolbar">
         <div class="my-toolbar-info">
           <h2>My SIGGRAPH Asia Plan</h2>
-          <p><strong>${entries.length}</strong> saved · <strong>${upcomingTotal}</strong> upcoming · <strong>${attendedTotal}</strong> attended · <strong>${unsyncedTotal}</strong> new.</p>
+          <p><strong>${entries.length}</strong> saved · <strong>${upcomingTotal}</strong> upcoming · <strong>${attendedTotal}</strong> attended${skippedTotal ? ` · <strong>${skippedTotal}</strong> won't go` : ''}.</p>
         </div>
         <div class="my-actions">
           <button class="primary-btn" id="exportIcsBtn" type="button" ${entries.length ? '' : 'disabled'}>↓ Export .ics</button>
           <button class="secondary-btn" id="importIcsBtn" type="button">↑ Import Linklings .ics</button>
           <a class="secondary-btn" href="https://sa2026.conference-schedule.org/my-schedule/" target="_blank" rel="noopener" style="text-decoration:none;">Linklings My Schedule ↗</a>
-          ${attendedTotal > 0 ? `<button class="secondary-btn" id="copyRecapBtn" type="button">📋 Copy Attended Recap (.md)</button>` : ''}
+          ${(attendedTotal > 0 || skippedTotal > 0) ? `<button class="secondary-btn" id="copyRecapBtn" type="button">📋 Copy Recap (.md)</button>` : ''}
           <button class="secondary-btn" id="copyBackupBtn" type="button" ${entries.length ? '' : 'disabled'}>⧉ Copy Backup Link</button>
           ${entries.length ? '<button class="text-btn" id="clearPlanBtn" type="button">Clear All</button>' : ''}
         </div>
@@ -937,13 +987,14 @@
         <button class="qchip live-chip ${state.myFilter === 'upcoming' ? 'active' : ''}" data-my-filter="upcoming" type="button"><span class="live-dot"></span>Upcoming (${upcomingTotal})</button>
         <button class="qchip ${state.myFilter === 'all' ? 'active' : ''}" data-my-filter="all" type="button">All Saved (${entries.length})</button>
         <button class="qchip live-chip ${state.myFilter === 'attended' ? 'active' : ''}" data-my-filter="attended" type="button">✓ Attended (${attendedTotal})</button>
+        <button class="qchip ${state.myFilter === 'skipped' ? 'active' : ''}" data-my-filter="skipped" type="button">✕ Won't Go (${skippedTotal})</button>
         <button class="qchip ${state.myFilter === 'unsynced' ? 'active' : ''}" data-my-filter="unsynced" type="button">New · Not in Linklings (${unsyncedTotal})</button>
         <button class="qchip ${state.myFilter === 'synced' ? 'active' : ''}" data-my-filter="synced" type="button">✓ In Linklings (${syncedTotal})</button>
         ${unsyncedTotal > 0 ? `<button class="qchip" id="markAllSyncedBtn" type="button" title="Mark all currently saved items as already in Linklings">✓ Mark All Synced</button>` : ''}
       </div>` : ''}`;
 
-    const conflictBanner = state.myFilter !== 'attended' && conflictsByKey.size > 0
-      ? `<div class="conflict-banner"><span aria-hidden="true">⚠</span><span>You have <strong>${conflictsByKey.size}</strong> overlapping starred items across your schedule — flagged in red below so you can decide which room to prioritize.</span></div>`
+    const conflictBanner = state.myFilter !== 'attended' && state.myFilter !== 'skipped' && conflictsByKey.size > 0
+      ? `<div class="conflict-banner"><span aria-hidden="true">⚠</span><span>You have <strong>${conflictsByKey.size}</strong> overlapping planned items — tap <strong>✕</strong> on any you won't attend to resolve conflicts while keeping them starred to read later.</span></div>`
       : '';
 
     let bodyHtml = '';
@@ -959,14 +1010,16 @@
       </div>`;
     } else if (!filtered.length) {
       bodyHtml = `<div class="empty-state">
-        <h3>${state.myFilter === 'upcoming' ? 'Nothing left ahead on this day' : (state.myFilter === 'attended' ? 'No attended sessions yet' : (state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day'))}</h3>
+        <h3>${state.myFilter === 'upcoming' ? 'Nothing left ahead on this day' : (state.myFilter === 'skipped' ? 'No "Won\'t Go" items yet' : (state.myFilter === 'attended' ? 'No attended sessions yet' : (state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day')))}</h3>
         <p>${state.myFilter === 'upcoming'
-          ? (upcomingTotal === 0 ? 'All your starred sessions have finished.' : `You have ${upcomingTotal} upcoming starred item${upcomingTotal === 1 ? '' : 's'} across the conference.`)
-          : (state.myFilter === 'attended'
-            ? (attendedTotal === 0 ? 'Tap the <strong>✓</strong> button on any session or paper you go to and it will appear here (plus unlock 1-tap Markdown trip recap export!).' : `You have ${attendedTotal} attended item${attendedTotal === 1 ? '' : 's'} on other days.`)
-            : (state.myFilter === 'unsynced'
-              ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
-              : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`))}</p>
+          ? (upcomingTotal === 0 ? 'All your planned sessions have finished.' : `You have ${upcomingTotal} upcoming starred item${upcomingTotal === 1 ? '' : 's'} across the conference.`)
+          : (state.myFilter === 'skipped'
+            ? (skippedTotal === 0 ? 'Tap <strong>✕</strong> on any starred talk you can\'t attend to clear its conflict while keeping it bookmarked here to read or watch later.' : `You have ${skippedTotal} skipped item${skippedTotal === 1 ? '' : 's'} on other days.`)
+            : (state.myFilter === 'attended'
+              ? (attendedTotal === 0 ? 'Tap the <strong>✓</strong> button on any session or paper you go to and it will appear here (plus unlock 1-tap Markdown trip recap export!).' : `You have ${attendedTotal} attended item${attendedTotal === 1 ? '' : 's'} on other days.`)
+              : (state.myFilter === 'unsynced'
+                ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
+                : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`)))}</p>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
           ${state.day !== 'all' ? '<button class="secondary-btn" id="showAllMyDaysBtn" type="button">Show All Days</button>' : ''}
           ${state.myFilter !== 'all' ? '<button class="secondary-btn" id="showAllMyFilterBtn" type="button">Show All Saved</button>' : ''}
@@ -990,25 +1043,27 @@
           <div class="cards-grid">
             ${list.map((e) => {
               const conflicts = conflictsByKey.get(e.key) || [];
-              const hasConf = conflicts.length > 0 && state.myFilter !== 'attended';
+              const hasConf = conflicts.length > 0 && state.myFilter !== 'attended' && state.myFilter !== 'skipped';
               const isStarred = state.saved.has(e.key);
               const isSynced = state.synced.has(e.key);
               const isAttended = state.attended.has(e.key);
-              const isLive = e.date === now.date && e.startMin <= now.minutes && e.endMin > now.minutes;
+              const isSkipped = state.skipped.has(e.key);
+              const isLive = !isSkipped && e.date === now.date && e.startMin <= now.minutes && e.endMin > now.minutes;
               const minsUntil = e.date === now.date ? e.startMin - now.minutes : -1;
-              const isSoon = minsUntil > 0 && minsUntil <= 60;
-              const isPast = !isUpcoming(e);
+              const isSoon = !isSkipped && minsUntil > 0 && minsUntil <= 60;
+              const isPast = e.date < now.date || (e.date === now.date && e.endMin <= now.minutes);
               const floorTag = shortFloor(e.floor);
               const subNote = e.kind === 'paper'
                 ? `<div class="card-insts">Paper in: ${escHtml(e.session.title)}</div>`
                 : (e.session.presentations.length ? `<div class="card-insts">Full session (${e.session.presentations.length} talks)</div>` : '');
 
-              return `<article class="session-card ${isStarred ? 'is-starred' : ''} ${isAttended ? 'is-attended' : ''} ${hasConf ? 'has-conflict' : ''}" style="--cat-color:${catColor(e.type)};${isPast && state.myFilter === 'all' ? 'opacity:0.68;' : ''}">
+              return `<article class="session-card ${isStarred && !isSkipped ? 'is-starred' : ''} ${isAttended ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${hasConf ? 'has-conflict' : ''}" style="--cat-color:${catColor(e.type)};${isPast && !isSkipped && state.myFilter === 'all' ? 'opacity:0.68;' : ''}">
                 <div class="card-top">
                   <div class="card-meta-badges">
                     <span class="type-badge">${escHtml(e.type)}</span>
                     ${e.kind === 'paper' ? '<span class="key-badge">Paper Pick</span>' : ''}
-                    ${isLive ? '<span class="live-badge">● LIVE</span>' : (isSoon ? `<span class="live-badge">IN ${minsUntil}M</span>` : (isPast && !isAttended ? '<span class="floor-pill">Ended</span>' : ''))}
+                    ${isSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
+                    ${isLive ? '<span class="live-badge">● LIVE</span>' : (isSoon ? `<span class="live-badge">IN ${minsUntil}M</span>` : (isPast && !isAttended && !isSkipped ? '<span class="floor-pill">Ended</span>' : ''))}
                     ${isAttended ? '<span class="live-badge">✓ Attended</span>' : ''}
                     ${isStarred ? (isSynced
                       ? '<span class="floor-pill" title="Imported from or marked synced with Linklings">✓ Linklings</span>'
@@ -1016,6 +1071,7 @@
                     ${hasConf ? '<span class="conflict-badge">⚠ Overlap</span>' : ''}
                   </div>
                   <div class="card-actions">
+                    <button class="skip-btn ${isSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="${escHtml(e.key)}" type="button" title="${isSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred to read later)'}">✕</button>
                     <button class="attend-btn ${isAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(e.key)}" type="button" title="${isAttended ? 'Unmark attended' : 'Mark as attended'}">✓</button>
                     <button class="star-btn ${isStarred ? 'starred' : ''}" data-action="${e.kind === 'paper' ? 'star-paper' : 'star-session'}" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''} type="button" title="${isStarred ? 'Remove from My Plan' : 'Add to My Plan'}">${isStarred ? '★' : '☆'}</button>
                   </div>
@@ -1242,11 +1298,13 @@
 
     const saveState = getSessionSaveState(s);
     const attendState = getSessionAttendState(s);
+    const sessSkipped = state.skipped.has(`s:${s.id}`);
     const dayObj = state.data.meta.days.find((d) => d.date === s.date);
     const isFF = isFastForwardSession(s);
 
     els.drawerBadges.innerHTML = `
       <span class="type-badge" style="--cat-color:${catColor(s.type)}">${escHtml(s.type)}</span>
+      ${sessSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
       ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : ''}
       ${isFF ? '<span class="key-badge">⚡ Rapid-Star Mode</span>' : (s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : '')}
       ${s.floor && s.floor !== 'Other' ? `<span class="floor-pill">${escHtml(s.floor)}</span>` : ''}
@@ -1269,21 +1327,23 @@
               const pKey = `p:${s.id}::${p.id}`;
               const pStarred = state.saved.has(pKey);
               const pAttended = state.attended.has(pKey);
+              const pSkipped = state.skipped.has(pKey);
               const isFocus = highlightPresId && p.id === highlightPresId;
               const authorHtml = (p.presenters || []).map((a) => {
                 const inst = a.insts && a.insts.length ? ` <span class="drawer-paper-inst">(${escHtml(a.insts.join(', '))})</span>` : '';
                 return `<span>${escHtml(a.name)}${inst}</span>`;
               }).join(', ');
 
-              return `<div class="drawer-paper-card ${pStarred ? 'is-starred' : ''}" id="dp-${escHtml(p.id)}" ${isFocus ? 'style="box-shadow:0 0 0 2px var(--accent)"' : ''}>
+              return `<div class="drawer-paper-card ${pStarred && !pSkipped ? 'is-starred' : ''}" id="dp-${escHtml(p.id)}" style="${isFocus ? 'box-shadow:0 0 0 2px var(--accent);' : ''}${pSkipped ? 'opacity:0.62;border-style:dashed;' : ''}">
                 <div class="drawer-paper-top">
                   ${p.image ? `<img class="drawer-paper-img" src="${escHtml(p.image)}" alt="" loading="lazy" />` : ''}
                   <div style="flex:1;min-width:0;">
-                    <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT${pAttended ? ' · <span style="color:var(--live)">✓ Attended</span>' : ''}</div>
-                    <div class="drawer-paper-title">${escHtml(p.title)}</div>
+                    <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT${pAttended ? ' · <span style="color:var(--live)">✓ Attended</span>' : ''}${pSkipped ? ' · <span>✕ Won\'t Go</span>' : ''}</div>
+                    <div class="drawer-paper-title" ${pSkipped ? 'style="text-decoration:line-through;"' : ''}>${escHtml(p.title)}</div>
                     ${authorHtml ? `<div class="drawer-paper-authors">${authorHtml}</div>` : ''}
                   </div>
                   <div class="card-actions">
+                    ${pStarred || pSkipped ? `<button class="skip-btn ${pSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="${escHtml(pKey)}" type="button" title="${pSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred to read later)'}">✕</button>` : ''}
                     <button class="attend-btn ${pAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(pKey)}" type="button" title="${pAttended ? 'Unmark attended' : 'Mark paper attended'}">✓</button>
                     <button class="star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this paper">${pStarred ? '★' : '☆'}</button>
                   </div>
@@ -1351,6 +1411,9 @@
         <button class="secondary-btn" data-action="toggle-attended" data-key="s:${escHtml(s.id)}" type="button" ${attendState.whole ? 'style="background:var(--live-soft);border-color:color-mix(in srgb, var(--live) 55%, var(--border));color:var(--live);"' : ''}>
           ${attendState.whole ? '✓ Attended' : '✓ Mark Attended'}
         </button>
+        ${saveState.whole || sessSkipped ? `<button class="secondary-btn" data-action="toggle-skipped" data-key="s:${escHtml(s.id)}" type="button" ${sessSkipped ? 'style="border-style:dashed;opacity:0.85;"' : ''}>
+          ${sessSkipped ? '✕ Won\'t Go (Undo)' : '✕ Won\'t Go'}
+        </button>` : ''}
         <button class="secondary-btn" id="drawerExportIcsBtn" type="button">↓ .ics</button>
         <a class="secondary-btn" href="${escHtml(s.url)}" target="_blank" rel="noopener">Official Page ↗</a>
       </div>
@@ -1993,6 +2056,18 @@
         const k = target.dataset.key;
         if (k) {
           toggleAttended(k);
+          render();
+          if (state.drawerSessionId) {
+            const scrollY = els.drawerBody.scrollTop;
+            openDrawer(state.drawerSessionId);
+            els.drawerBody.scrollTop = scrollY;
+          }
+        }
+      } else if (action === 'toggle-skipped') {
+        e.stopPropagation();
+        const k = target.dataset.key;
+        if (k) {
+          toggleSkipped(k);
           render();
           if (state.drawerSessionId) {
             const scrollY = els.drawerBody.scrollTop;
