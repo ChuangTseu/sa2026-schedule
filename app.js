@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.8.1';
+  const APP_VERSION = 'v1.8.2';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -649,7 +649,7 @@
     const matchingPapers = tokens.length && hasPapers
       ? s.presentations.filter((p) => tokens.every((t) => p._search.includes(t)))
       : [];
-    const starredChildPapers = state.starredOnly && hasPapers && !saveState.whole
+    const starredChildPapers = hasPapers
       ? s.presentations.filter((p) => state.saved.has(`p:${s.id}::${p.id}`))
       : [];
     const showInlinePapers = hasPapers && (state.expandedCards.has(s.id) || matchingPapers.length > 0 || starredChildPapers.length > 0);
