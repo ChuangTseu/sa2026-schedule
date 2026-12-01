@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.11.1';
+  const APP_VERSION = 'v1.11.2';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -1076,7 +1076,7 @@
   }
 
   function renderTimelineView(sessions) {
-    const prevScroll = state.timelinePreserveScroll;
+    const prevScrollOverride = state.timelinePreserveScroll;
     state.timelinePreserveScroll = null;
 
     // Timeline works best for a single day — if 'all' is selected, pick today or Tue Dec 1
@@ -1089,6 +1089,18 @@
       renderDayStrip();
       sessions = getFilteredSessions().sessions;
     }
+
+    // Snapshot current Timeline scroll position before DOM rebuild (if staying on the same day)
+    const prevShell = $('timelineShell');
+    const prevSnap = prevShell && prevShell.dataset.day === activeDay
+      ? {
+          scrollLeft: prevShell.scrollLeft,
+          scrollTop: prevShell.scrollTop,
+          clientWidth: prevShell.clientWidth,
+          minStart: Number(prevShell.dataset.minStart),
+          pxPerHour: Number(prevShell.dataset.pxPerHour),
+        }
+      : null;
 
     if (!sessions.length) {
       els.mainContent.innerHTML = `<div class="empty-state">
@@ -1260,7 +1272,7 @@
           ${showNowLine ? '<button class="qchip live-chip active" id="tlJumpNow" type="button">Jump to NOW</button>' : ''}
         </div>
       </div>
-      <div class="timeline-shell" id="timelineShell">
+      <div class="timeline-shell" id="timelineShell" data-day="${escHtml(activeDay)}" data-min-start="${minStart}" data-px-per-hour="${pxPerHour}">
         <div class="timeline-inner">
           <div class="tl-header-row">
             <div class="tl-corner">${state.timelineGroup === 'room' ? 'Room / Floor' : 'Program Track'}</div>
@@ -1271,15 +1283,11 @@
       </div>`;
 
     $('tlGroupRoom').addEventListener('click', () => {
-      const sh = $('timelineShell');
-      if (sh) state.timelinePreserveScroll = sh.scrollLeft;
       state.timelineGroup = 'room';
       persistSaved();
       render();
     });
     $('tlGroupType').addEventListener('click', () => {
-      const sh = $('timelineShell');
-      if (sh) state.timelinePreserveScroll = sh.scrollLeft;
       state.timelineGroup = 'type';
       persistSaved();
       render();
@@ -1299,8 +1307,20 @@
         const jumpBtn = $('tlJumpNow');
         if (jumpBtn) jumpBtn.addEventListener('click', scrollNow);
       }
-      if (prevScroll !== null) {
-        shell.scrollLeft = prevScroll;
+      if (prevSnap) {
+        let targetLeft = prevSnap.scrollLeft;
+        if (Number.isFinite(prevSnap.minStart) && Number.isFinite(prevSnap.pxPerHour) && prevSnap.pxPerHour > 0) {
+          if (prevSnap.pxPerHour === pxPerHour) {
+            targetLeft = Math.max(0, prevSnap.scrollLeft - ((minStart - prevSnap.minStart) / 60) * pxPerHour);
+          } else {
+            const centerMin = prevSnap.minStart + ((prevSnap.scrollLeft + prevSnap.clientWidth / 2) / prevSnap.pxPerHour) * 60;
+            targetLeft = Math.max(0, ((centerMin - minStart) / 60) * pxPerHour - shell.clientWidth / 2);
+          }
+        }
+        shell.scrollLeft = targetLeft;
+        shell.scrollTop = prevSnap.scrollTop;
+      } else if (prevScrollOverride !== null) {
+        shell.scrollLeft = prevScrollOverride;
       } else if (showNowLine) {
         shell.scrollLeft = Math.max(0, nowLeftPx - 140);
       }
@@ -2422,12 +2442,20 @@
         e.stopPropagation();
         toggleSaveSession(sid);
         render();
-        if (state.drawerSessionId === sid) openDrawer(sid);
+        if (state.drawerSessionId === sid) {
+          const scrollY = els.drawerBody.scrollTop;
+          openDrawer(sid);
+          els.drawerBody.scrollTop = scrollY;
+        }
       } else if (action === 'star-paper') {
         e.stopPropagation();
         toggleSavePres(sid, pid);
         render();
-        if (state.drawerSessionId === sid) openDrawer(sid);
+        if (state.drawerSessionId === sid) {
+          const scrollY = els.drawerBody.scrollTop;
+          openDrawer(sid);
+          els.drawerBody.scrollTop = scrollY;
+        }
       } else if (action === 'ff-star-paper') {
         // Zero-scroll-jump rapid starring inside Fast Forward mode!
         e.stopPropagation();
@@ -2479,12 +2507,16 @@
       } else if (action === 'toggle-hidden') {
         e.stopPropagation();
         if (sid) {
-          toggleHidden(sid);
+          const nowHidden = toggleHidden(sid);
           render();
           if (state.drawerSessionId === sid) {
-            const scrollY = els.drawerBody.scrollTop;
-            openDrawer(sid);
-            els.drawerBody.scrollTop = scrollY;
+            if (nowHidden) {
+              closeDrawer();
+            } else {
+              const scrollY = els.drawerBody.scrollTop;
+              openDrawer(sid);
+              els.drawerBody.scrollTop = scrollY;
+            }
           }
         }
       } else if (action === 'toggle-hide-skipped') {
