@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       enrich_abstracts:
-        description: 'Also politely fetch paper abstracts & affiliations (~4 min)'
+        description: 'Politely fetch any uncached paper abstracts & author institutions'
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -37,10 +37,18 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Restore cached abstracts & institutions
+        uses: actions/cache@v4
+        with:
+          path: data/details_cache.json
+          key: sa2026-details-v1-${{ github.run_id }}
+          restore-keys: |
+            sa2026-details-v1-
+
       - name: Fetch latest SIGGRAPH Asia 2026 schedule
         run: |
           if [ "${{ inputs.enrich_abstracts }}" = "true" ]; then
-            python3 scraper.py --enrich-abstracts --delay 0.35
+            python3 scraper.py --enrich-abstracts --delay 0.25
           else
             python3 scraper.py
           fi
