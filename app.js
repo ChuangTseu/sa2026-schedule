@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.8.2';
+  const APP_VERSION = 'v1.8.3';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -710,17 +710,21 @@
           const pInsts = (p.institutions || []).slice(0, 3).join(' · ');
           const isMatch = tokens.length > 0 && tokens.every((t) => p._search.includes(t));
           return `<div class="mini-paper ${isMatch ? 'is-match' : ''}" ${pSkipped ? 'style="opacity:0.58;border-style:dashed;"' : ''}>
-            ${p.image ? `<img class="mini-paper-thumb" src="${escHtml(p.image)}" alt="" loading="lazy" />` : ''}
-            <div class="mini-paper-body">
+            <div class="paper-card-bar">
               <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)}${pSkipped ? ' · ✕ Won\'t Go' : ''}</div>
-              <div class="mini-paper-title" data-action="open-drawer" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" ${pSkipped ? 'style="text-decoration:line-through;"' : ''}>${highlightText(p.title, tokens)}</div>
-              <div class="mini-paper-meta">${highlightText(pAuthors, tokens)}${pInsts ? ` — ${highlightText(pInsts, tokens)}` : ''}</div>
+              <div class="card-actions">
+                ${pStarred || pSkipped ? `<button class="mini-skip-btn ${pSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="${escHtml(pKey)}" type="button" title="${pSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred)'}">✕</button>` : ''}
+                <button class="mini-attend-btn ${pAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(pKey)}" type="button" title="${pAttended ? 'Unmark attended' : 'Mark paper attended'}">✓</button>
+                <button class="mini-star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this individual paper">${pStarred ? '★' : '☆'}</button>
+              </div>
             </div>
-            <div class="card-actions">
-              ${pStarred || pSkipped ? `<button class="mini-skip-btn ${pSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="${escHtml(pKey)}" type="button" title="${pSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred)'}">✕</button>` : ''}
-              <button class="mini-attend-btn ${pAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(pKey)}" type="button" title="${pAttended ? 'Unmark attended' : 'Mark paper attended'}">✓</button>
-              <button class="mini-star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this individual paper">${pStarred ? '★' : '☆'}</button>
+            <div class="paper-card-main">
+              ${p.image ? `<img class="mini-paper-thumb" src="${escHtml(p.image)}" alt="" loading="lazy" />` : ''}
+              <div class="mini-paper-body">
+                <div class="mini-paper-title" data-action="open-drawer" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" ${pSkipped ? 'style="text-decoration:line-through;"' : ''}>${highlightText(p.title, tokens)}</div>
+              </div>
             </div>
+            ${pAuthors || pInsts ? `<div class="mini-paper-meta">${highlightText(pAuthors, tokens)}${pInsts ? ` · ${highlightText(pInsts, tokens)}` : ''}</div>` : ''}
           </div>`;
         }).join('')}
       </div>` : ''}
@@ -1330,25 +1334,29 @@
               const pAttended = state.attended.has(pKey);
               const pSkipped = state.skipped.has(pKey);
               const isFocus = highlightPresId && p.id === highlightPresId;
-              const authorHtml = (p.presenters || []).map((a) => {
-                const inst = a.insts && a.insts.length ? ` <span class="drawer-paper-inst">(${escHtml(a.insts.join(', '))})</span>` : '';
-                return `<span>${escHtml(a.name)}${inst}</span>`;
-              }).join(', ');
+              const authorNames = (p.presenters || []).map((a) => escHtml(a.name)).join(', ');
+              const dedupInsts = (p.institutions || []).length
+                ? p.institutions
+                : [...new Set((p.presenters || []).flatMap((a) => a.insts || []))];
+              const instLine = dedupInsts.map(escHtml).join(' · ');
 
               return `<div class="drawer-paper-card ${pStarred && !pSkipped ? 'is-starred' : ''}" id="dp-${escHtml(p.id)}" style="${isFocus ? 'box-shadow:0 0 0 2px var(--accent);' : ''}${pSkipped ? 'opacity:0.62;border-style:dashed;' : ''}">
-                <div class="drawer-paper-top">
-                  ${p.image ? `<img class="drawer-paper-img" src="${escHtml(p.image)}" alt="" loading="lazy" />` : ''}
-                  <div style="flex:1;min-width:0;">
-                    <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT${pAttended ? ' · <span style="color:var(--live)">✓ Attended</span>' : ''}${pSkipped ? ' · <span>✕ Won\'t Go</span>' : ''}</div>
-                    <div class="drawer-paper-title" ${pSkipped ? 'style="text-decoration:line-through;"' : ''}>${escHtml(p.title)}</div>
-                    ${authorHtml ? `<div class="drawer-paper-authors">${authorHtml}</div>` : ''}
-                  </div>
+                <div class="paper-card-bar">
+                  <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT${pAttended ? ' · <span style="color:var(--live)">✓ Attended</span>' : ''}${pSkipped ? ' · <span>✕ Won\'t Go</span>' : ''}</div>
                   <div class="card-actions">
                     ${pStarred || pSkipped ? `<button class="skip-btn ${pSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="${escHtml(pKey)}" type="button" title="${pSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred to read later)'}">✕</button>` : ''}
                     <button class="attend-btn ${pAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(pKey)}" type="button" title="${pAttended ? 'Unmark attended' : 'Mark paper attended'}">✓</button>
                     <button class="star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this paper">${pStarred ? '★' : '☆'}</button>
                   </div>
                 </div>
+                <div class="paper-card-main">
+                  ${p.image ? `<img class="drawer-paper-img" src="${escHtml(p.image)}" alt="" loading="lazy" />` : ''}
+                  <div style="flex:1;min-width:0;">
+                    <div class="drawer-paper-title" ${pSkipped ? 'style="text-decoration:line-through;"' : ''}>${escHtml(p.title)}</div>
+                  </div>
+                </div>
+                ${authorNames ? `<div class="drawer-paper-authors">${authorNames}</div>` : ''}
+                ${instLine ? `<div class="paper-inst-line">${instLine}</div>` : ''}
                 ${p.abstract ? `<div class="drawer-paper-abstract">${escHtml(p.abstract)}</div>` : ''}
                 <div style="display:flex;gap:10px;align-items:center;font-size:12px;">
                   <button class="text-btn" data-action="export-single-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" style="padding:2px 6px;">↓ .ics</button>
