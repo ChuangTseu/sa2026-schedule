@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.10';
+  const APP_VERSION = 'v1.11';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -855,63 +855,217 @@
      Rendering: Parallel-Track Timeline Grid View
      ------------------------------------------------------------------------ */
 
-  function getCanonicalTypeOrder(visibleTypes = []) {
-    const allTypes = [...new Set([...(state.data ? state.data.meta.types : []), ...visibleTypes])].sort((a, b) => a.localeCompare(b));
+  function getCanonicalTypeOrder(extraTypes = []) {
+    const allTypes = [...new Set([...(state.data ? state.data.meta.types : []), ...extraTypes])].sort((a, b) => a.localeCompare(b));
     if (!state.typeOrder.length) return allTypes;
     const kept = state.typeOrder.filter((t) => allTypes.includes(t));
     const rest = allTypes.filter((t) => !kept.includes(t));
     return [...kept, ...rest];
   }
 
-  function moveTypeRow(typeName, dir, visibleTypes) {
-    const order = getCanonicalTypeOrder(visibleTypes);
-    const visIdx = visibleTypes.indexOf(typeName);
-    if (visIdx === -1) return;
-    const fromIdx = order.indexOf(typeName);
-    if (fromIdx === -1) return;
+  function openTypeReorderDrawer() {
+    state.drawerSessionId = null;
 
-    if (dir === 'top') {
-      if (visIdx === 0) return;
-      order.splice(fromIdx, 1);
-      order.unshift(typeName);
-    } else if (dir === 'up') {
-      if (visIdx === 0) return;
-      const targetType = visibleTypes[visIdx - 1];
-      order.splice(fromIdx, 1);
-      const targetIdx = order.indexOf(targetType);
-      order.splice(targetIdx, 0, typeName);
-    } else if (dir === 'down') {
-      if (visIdx >= visibleTypes.length - 1) return;
-      const targetType = visibleTypes[visIdx + 1];
-      order.splice(fromIdx, 1);
-      const targetIdx = order.indexOf(targetType);
-      order.splice(targetIdx + 1, 0, typeName);
-    } else {
-      return;
+    // Count sessions per type on the currently active day (plus conference-wide total)
+    const activeDay = state.day === 'all' ? null : state.day;
+    const dayCounts = new Map();
+    const totalCounts = new Map();
+    for (const s of state.data.sessions) {
+      totalCounts.set(s.type, (totalCounts.get(s.type) || 0) + 1);
+      if (!activeDay || s.date === activeDay) {
+        dayCounts.set(s.type, (dayCounts.get(s.type) || 0) + 1);
+      }
     }
 
-    const shell = $('timelineShell');
-    if (shell) state.timelinePreserveScroll = shell.scrollLeft;
-    state.typeOrder = order;
-    persistSaved();
-    render();
-  }
+    const order = getCanonicalTypeOrder([...totalCounts.keys()]);
+    const dayObj = activeDay ? state.data.meta.days.find((d) => d.date === activeDay) : null;
+    const dayShort = dayObj ? dayObj.label : 'All Days';
 
-  function reorderTypeByDrop(dragType, targetType, insertAfter, visibleTypes) {
-    if (!dragType || !targetType || dragType === targetType) return;
-    const order = getCanonicalTypeOrder(visibleTypes);
-    const fromIdx = order.indexOf(dragType);
-    if (fromIdx === -1) return;
-    order.splice(fromIdx, 1);
-    const targetIdx = order.indexOf(targetType);
-    if (targetIdx === -1) return;
-    order.splice(insertAfter ? targetIdx + 1 : targetIdx, 0, dragType);
+    els.drawerBadges.innerHTML = `
+      <span class="type-badge" style="--cat-color:var(--accent)">Timeline Layout</span>
+      <span class="floor-pill">${order.length} Program Types</span>
+    `;
 
-    const shell = $('timelineShell');
-    if (shell) state.timelinePreserveScroll = shell.scrollLeft;
-    state.typeOrder = order;
-    persistSaved();
-    render();
+    const buildRowsHtml = (list) => list.map((t) => {
+      const todayN = dayCounts.get(t) || 0;
+      const totN = totalCounts.get(t) || 0;
+      const cntText = activeDay
+        ? (todayN > 0 ? `${todayN} on ${dayShort}` : `0 today · ${totN} total`)
+        : `${totN} total`;
+      return `<div class="reorder-item ${activeDay && todayN === 0 ? 'is-empty-today' : ''}" data-type="${escHtml(t)}" style="--cat-color:${catColor(t)}">
+        <div class="reorder-handle" title="Drag to reorder" aria-label="Drag ${escHtml(t)}">⋮⋮</div>
+        <span class="reorder-dot" aria-hidden="true"></span>
+        <span class="reorder-name">${escHtml(t)}</span>
+        <span class="reorder-count">${escHtml(cntText)}</span>
+        <button class="reorder-top-btn" data-pin-top="${escHtml(t)}" type="button" title="Send to top" aria-label="Move ${escHtml(t)} to top">⤒</button>
+      </div>`;
+    }).join('');
+
+    els.drawerBody.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <h2 class="drawer-title" id="drawerTitle" style="margin:0;">Reorder Program Types</h2>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="secondary-btn" id="drawerResetOrderBtn" type="button" style="padding:6px 10px;font-size:12px;">↺ Reset A–Z</button>
+          <button class="primary-btn" id="drawerDoneOrderBtn" type="button" style="padding:6px 12px;font-size:12px;">Done</button>
+        </div>
+      </div>
+      <div style="font-size:12.5px;color:var(--ink-2);line-height:1.45;">
+        Drag the <strong>⋮⋮</strong> handle to freely reorder rows on your Timeline (or tap <strong>⤒</strong> to jump a track straight to the top). Changes apply immediately and are saved across all days.
+      </div>
+      <div class="reorder-list" id="reorderTypeList">
+        ${buildRowsHtml(order)}
+      </div>
+    `;
+
+    const listEl = $('reorderTypeList');
+
+    const commitOrderFromDom = () => {
+      const nextOrder = [...listEl.querySelectorAll('.reorder-item')].map((el) => el.dataset.type);
+      const sh = $('timelineShell');
+      if (sh) state.timelinePreserveScroll = sh.scrollLeft;
+      state.typeOrder = nextOrder;
+      persistSaved();
+      render();
+    };
+
+    $('drawerDoneOrderBtn').addEventListener('click', closeDrawer);
+    $('drawerResetOrderBtn').addEventListener('click', () => {
+      const sh = $('timelineShell');
+      if (sh) state.timelinePreserveScroll = sh.scrollLeft;
+      state.typeOrder = [];
+      persistSaved();
+      const alpha = getCanonicalTypeOrder([...totalCounts.keys()]);
+      listEl.innerHTML = buildRowsHtml(alpha);
+      render();
+      showToast('Reset Program Type rows to A–Z');
+    });
+
+    listEl.addEventListener('click', (ev) => {
+      const topBtn = ev.target.closest('[data-pin-top]');
+      if (!topBtn) return;
+      ev.stopPropagation();
+      const row = topBtn.closest('.reorder-item');
+      if (row && listEl.firstElementChild !== row) {
+        listEl.insertBefore(row, listEl.firstElementChild);
+        commitOrderFromDom();
+        els.drawerBody.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+
+    // Silky Pointer Events drag-and-drop (works seamlessly on mobile touch AND desktop mouse)
+    let activeDrag = null;
+    let scrollRaf = null;
+
+    const swapAtClientY = (clientY) => {
+      if (!activeDrag) return;
+      const { item } = activeDrag;
+      const siblings = [...listEl.querySelectorAll('.reorder-item')].filter((el) => el !== item);
+      let insertBeforeEl = null;
+      for (const sib of siblings) {
+        const r = sib.getBoundingClientRect();
+        if (clientY < r.top + r.height / 2) {
+          insertBeforeEl = sib;
+          break;
+        }
+      }
+      if (insertBeforeEl) {
+        if (item.nextSibling !== insertBeforeEl) listEl.insertBefore(item, insertBeforeEl);
+      } else if (listEl.lastElementChild !== item) {
+        listEl.appendChild(item);
+      }
+    };
+
+    const stopAutoScroll = () => {
+      if (scrollRaf) {
+        cancelAnimationFrame(scrollRaf);
+        scrollRaf = null;
+      }
+    };
+
+    const autoScrollStep = () => {
+      if (!activeDrag) {
+        scrollRaf = null;
+        return;
+      }
+      const bodyRect = els.drawerBody.getBoundingClientRect();
+      const edge = 60;
+      let delta = 0;
+      if (activeDrag.clientY < bodyRect.top + edge) {
+        delta = -Math.ceil(((bodyRect.top + edge - activeDrag.clientY) / edge) * 14);
+      } else if (activeDrag.clientY > bodyRect.bottom - edge) {
+        delta = Math.ceil(((activeDrag.clientY - (bodyRect.bottom - edge)) / edge) * 14);
+      }
+      if (delta !== 0) {
+        els.drawerBody.scrollTop += delta;
+        swapAtClientY(activeDrag.clientY);
+      }
+      scrollRaf = requestAnimationFrame(autoScrollStep);
+    };
+
+    const onPointerMove = (ev) => {
+      if (!activeDrag || ev.pointerId !== activeDrag.pointerId) return;
+      ev.preventDefault();
+      activeDrag.clientY = ev.clientY;
+      activeDrag.ghost.style.top = `${ev.clientY - activeDrag.offsetY}px`;
+      swapAtClientY(ev.clientY);
+    };
+
+    const finishDrag = (ev) => {
+      if (!activeDrag || (ev && ev.pointerId !== activeDrag.pointerId)) return;
+      stopAutoScroll();
+      const { item, ghost, captureEl, pointerId } = activeDrag;
+      captureEl.removeEventListener('pointermove', onPointerMove);
+      captureEl.removeEventListener('pointerup', finishDrag);
+      captureEl.removeEventListener('pointercancel', finishDrag);
+      try { captureEl.releasePointerCapture(pointerId); } catch (_) {}
+      ghost.remove();
+      item.classList.remove('is-drag-placeholder');
+      activeDrag = null;
+      commitOrderFromDom();
+    };
+
+    listEl.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+      if (ev.target.closest('[data-pin-top]')) return;
+      const handle = ev.target.closest('.reorder-handle');
+      const item = ev.target.closest('.reorder-item');
+      if (!item) return;
+      // On touch, require grabbing the ⋮⋮ handle so vertical scrolling outside the handle stays natural;
+      // on mouse, dragging from anywhere on the row works immediately.
+      if (ev.pointerType !== 'mouse' && !handle) return;
+
+      ev.preventDefault();
+      const rect = item.getBoundingClientRect();
+      const ghost = item.cloneNode(true);
+      ghost.classList.add('reorder-ghost');
+      ghost.style.left = `${rect.left}px`;
+      ghost.style.top = `${rect.top}px`;
+      ghost.style.width = `${rect.width}px`;
+      document.body.appendChild(ghost);
+
+      item.classList.add('is-drag-placeholder');
+      const captureEl = handle || item;
+      try { captureEl.setPointerCapture(ev.pointerId); } catch (_) {}
+
+      activeDrag = {
+        item,
+        ghost,
+        captureEl,
+        pointerId: ev.pointerId,
+        offsetY: ev.clientY - rect.top,
+        clientY: ev.clientY,
+      };
+
+      captureEl.addEventListener('pointermove', onPointerMove);
+      captureEl.addEventListener('pointerup', finishDrag);
+      captureEl.addEventListener('pointercancel', finishDrag);
+      scrollRaf = requestAnimationFrame(autoScrollStep);
+    });
+
+    els.drawerBackdrop.classList.add('open');
+    els.detailDrawer.classList.add('open');
+    document.body.style.overflow = 'hidden';
+    els.drawerBody.scrollTop = 0;
   }
 
   function renderTimelineView(sessions) {
@@ -979,7 +1133,6 @@
       }
       return a.name.localeCompare(b.name);
     });
-    const visibleTypes = isTypeMode ? lanes.map((l) => l.name) : [];
 
     // Pack overlapping sessions inside a single lane into sub-rows
     const packedLanes = lanes.map((lane) => {
@@ -1009,11 +1162,10 @@
       hourHeaders.push(`<div class="tl-hour-label" style="left:${left}px;width:${pxPerHour}px">${String(h).padStart(2, '0')}:00</div>`);
     }
 
-    const laneHtml = packedLanes.map((lane, laneIdx) => {
+    const laneHtml = packedLanes.map((lane) => {
       const hasSubInLane = lane.items.some((s) => s.presentations && s.presentations.length > 0);
       const rowH = hasSubInLane ? 84 : 62;
-      const minLaneH = isTypeMode ? Math.max(78, rowH + 14) : rowH + 6;
-      const laneHeight = Math.max(minLaneH, lane.rows.length * rowH + (isTypeMode ? 12 : 8));
+      const laneHeight = Math.max(rowH + 6, lane.rows.length * rowH + 8);
       const blocks = [];
       lane.rows.forEach((row, rIdx) => {
         row.forEach((s) => {
@@ -1072,19 +1224,10 @@
       });
 
       const cleanName = state.timelineGroup === 'room' ? lane.name.replace(/,\s*Level\s*\d+M?/i, '') : lane.name;
-      const reorderControls = isTypeMode && packedLanes.length > 1
-        ? `<div class="tl-reorder-row">
-            <button class="tl-move-btn" data-tl-move="up" data-tl-type="${escHtml(lane.name)}" type="button" title="Move row up" aria-label="Move ${escHtml(lane.name)} up" ${laneIdx === 0 ? 'disabled' : ''}>↑</button>
-            <button class="tl-move-btn" data-tl-move="down" data-tl-type="${escHtml(lane.name)}" type="button" title="Move row down" aria-label="Move ${escHtml(lane.name)} down" ${laneIdx === packedLanes.length - 1 ? 'disabled' : ''}>↓</button>
-            ${laneIdx > 0 ? `<button class="tl-move-btn" data-tl-move="top" data-tl-type="${escHtml(lane.name)}" type="button" title="Move row to top" aria-label="Move ${escHtml(lane.name)} to top">⤒</button>` : ''}
-          </div>`
-        : '';
-
-      return `<div class="tl-lane" style="height:${laneHeight}px" ${isTypeMode ? `data-tl-type="${escHtml(lane.name)}"` : ''}>
-        <div class="tl-lane-label ${isTypeMode ? 'is-type-lane' : ''}" ${isTypeMode ? `draggable="true" data-tl-type="${escHtml(lane.name)}" style="--cat-color:${catColor(lane.name)}" title="Drag or use ↑↓ buttons to reorder"` : ''}>
+      return `<div class="tl-lane" style="height:${laneHeight}px">
+        <div class="tl-lane-label ${isTypeMode ? 'is-type-lane' : ''}" ${isTypeMode ? `style="--cat-color:${catColor(lane.name)}"` : ''}>
           <div class="tl-lane-name">${escHtml(cleanName)}</div>
           <div class="tl-lane-sub">${escHtml(lane.sub || `${lane.items.length} ${lane.items.length === 1 ? 'session' : 'sessions'}`)}</div>
-          ${reorderControls}
         </div>
         <div class="tl-lane-track" style="width:${trackWidth}px;min-width:${trackWidth}px;--px-per-hour:${pxPerHour}px">
           ${blocks.join('')}
@@ -1099,7 +1242,7 @@
           <strong>Group rows by:</strong>
           <button class="qchip ${state.timelineGroup === 'room' ? 'active' : ''}" id="tlGroupRoom" type="button">KLCC Room / Floor</button>
           <button class="qchip ${state.timelineGroup === 'type' ? 'active' : ''}" id="tlGroupType" type="button">Program Type</button>
-          ${isTypeMode && state.typeOrder.length > 0 ? '<button class="text-btn" id="tlResetOrder" type="button" style="font-size:11.5px;padding:3px 7px;" title="Reset Program Type rows to alphabetical order">↺ Reset order</button>' : ''}
+          ${isTypeMode ? `<button class="qchip ${state.typeOrder.length > 0 ? 'active' : ''}" id="tlReorderTypesBtn" type="button" title="Open menu to drag & reorder Program Type rows">⇅ Reorder Rows</button>` : ''}
         </div>
         <div class="timeline-toolbar-group">
           <span>Zoom:</span>
@@ -1134,82 +1277,13 @@
       persistSaved();
       render();
     });
-    const resetOrderBtn = $('tlResetOrder');
-    if (resetOrderBtn) {
-      resetOrderBtn.addEventListener('click', () => {
-        const sh = $('timelineShell');
-        if (sh) state.timelinePreserveScroll = sh.scrollLeft;
-        state.typeOrder = [];
-        persistSaved();
-        render();
-        showToast('Reset Program Type rows to alphabetical order');
-      });
+    const reorderBtn = $('tlReorderTypesBtn');
+    if (reorderBtn) {
+      reorderBtn.addEventListener('click', openTypeReorderDrawer);
     }
     els.mainContent.querySelectorAll('[data-zoom]').forEach((b) => {
       b.addEventListener('click', () => { state.timelineZoom = Number(b.dataset.zoom); render(); });
     });
-
-    if (isTypeMode) {
-      els.mainContent.querySelectorAll('[data-tl-move]').forEach((btn) => {
-        btn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          moveTypeRow(btn.dataset.tlType, btn.dataset.tlMove, visibleTypes);
-        });
-      });
-
-      let draggedType = null;
-      const laneEls = [...els.mainContent.querySelectorAll('.tl-lane[data-tl-type]')];
-      const clearDragClasses = () => {
-        laneEls.forEach((el) => el.classList.remove('is-dragging', 'drag-over-top', 'drag-over-bottom'));
-      };
-
-      els.mainContent.querySelectorAll('.tl-lane-label.is-type-lane').forEach((lbl) => {
-        lbl.addEventListener('dragstart', (ev) => {
-          if (ev.target && ev.target.closest('button')) {
-            ev.preventDefault();
-            return;
-          }
-          draggedType = lbl.dataset.tlType;
-          const laneEl = lbl.closest('.tl-lane');
-          if (laneEl) laneEl.classList.add('is-dragging');
-          if (ev.dataTransfer) {
-            ev.dataTransfer.effectAllowed = 'move';
-            ev.dataTransfer.setData('text/plain', draggedType);
-          }
-        });
-        lbl.addEventListener('dragend', () => {
-          draggedType = null;
-          clearDragClasses();
-        });
-      });
-
-      laneEls.forEach((laneEl) => {
-        laneEl.addEventListener('dragover', (ev) => {
-          if (!draggedType || laneEl.dataset.tlType === draggedType) return;
-          ev.preventDefault();
-          const rect = laneEl.getBoundingClientRect();
-          const after = ev.clientY > rect.top + rect.height / 2;
-          laneEl.classList.toggle('drag-over-bottom', after);
-          laneEl.classList.toggle('drag-over-top', !after);
-        });
-        laneEl.addEventListener('dragleave', (ev) => {
-          if (!laneEl.contains(ev.relatedTarget)) {
-            laneEl.classList.remove('drag-over-top', 'drag-over-bottom');
-          }
-        });
-        laneEl.addEventListener('drop', (ev) => {
-          if (!draggedType) return;
-          ev.preventDefault();
-          const targetType = laneEl.dataset.tlType;
-          const rect = laneEl.getBoundingClientRect();
-          const insertAfter = ev.clientY > rect.top + rect.height / 2;
-          const src = draggedType;
-          draggedType = null;
-          clearDragClasses();
-          reorderTypeByDrop(src, targetType, insertAfter, visibleTypes);
-        });
-      });
-    }
 
     const shell = $('timelineShell');
     if (shell) {
@@ -2476,8 +2550,9 @@
     els.drawerCloseBtn.addEventListener('click', closeDrawer);
     els.drawerBackdrop.addEventListener('click', closeDrawer);
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && state.drawerSessionId) closeDrawer();
-      if (e.key === '/' && document.activeElement !== els.searchInput && state.view !== 'my' && !state.drawerSessionId) {
+      const drawerOpen = els.detailDrawer.classList.contains('open');
+      if (e.key === 'Escape' && drawerOpen) closeDrawer();
+      if (e.key === '/' && document.activeElement !== els.searchInput && state.view !== 'my' && !drawerOpen) {
         e.preventDefault();
         els.searchInput.focus();
       }
