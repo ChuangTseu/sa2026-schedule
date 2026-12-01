@@ -299,6 +299,21 @@ def parse_day_snippet(day_date: str, raw: str, ptrack_map: dict):
             "presentations": presentations,
         })
 
+    # Disambiguate any duplicate (date, sessionId) entries (e.g., multi-talk Exhibitor Sessions)
+    id_counts = {}
+    for s in sessions:
+        id_counts[s["id"]] = id_counts.get(s["id"], 0) + 1
+    used_ids = set()
+    for idx, s in enumerate(sessions):
+        base_id = s["id"]
+        if id_counts[base_id] > 1:
+            suffix = s.get("singlePresId") or str(s["startMin"])
+            cand = f"{base_id}__{suffix}"
+            if cand in used_ids:
+                cand = f"{base_id}__{suffix}_{idx}"
+            s["id"] = cand
+        used_ids.add(s["id"])
+
     return sessions
 
 

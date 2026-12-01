@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.11.2';
+  const APP_VERSION = 'v1.11.3';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -501,6 +501,21 @@
      ------------------------------------------------------------------------ */
 
   function buildSearchIndex(sessions) {
+    // Defensive disambiguation if any two sessions share the same id (e.g., multi-talk Exhibitor Sessions)
+    const idCounts = new Map();
+    for (const s of sessions) idCounts.set(s.id, (idCounts.get(s.id) || 0) + 1);
+    const usedIds = new Set();
+    for (let i = 0; i < sessions.length; i++) {
+      const s = sessions[i];
+      if (idCounts.get(s.id) > 1) {
+        const suf = s.singlePresId || String(s.startMin);
+        let cand = `${s.id}__${suf}`;
+        if (usedIds.has(cand)) cand = `${s.id}__${suf}_${i}`;
+        s.id = cand;
+      }
+      usedIds.add(s.id);
+    }
+
     for (const s of sessions) {
       state.sessionById.set(s.id, s);
 
@@ -530,6 +545,16 @@
         .join(' ')
         .toLowerCase();
     }
+
+    // Prune any stale hidden IDs that no longer exist (e.g. pre-disambiguation colliding IDs)
+    let prunedHidden = false;
+    for (const hid of [...state.hidden]) {
+      if (!state.sessionById.has(hid)) {
+        state.hidden.delete(hid);
+        prunedHidden = true;
+      }
+    }
+    if (prunedHidden) persistSaved();
   }
 
   function getFilteredSessions() {
