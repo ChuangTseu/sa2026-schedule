@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.11';
+  const APP_VERSION = 'v1.11.1';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -1002,6 +1002,10 @@
       scrollRaf = requestAnimationFrame(autoScrollStep);
     };
 
+    const onTouchMovePrevent = (ev) => {
+      if (activeDrag) ev.preventDefault();
+    };
+
     const onPointerMove = (ev) => {
       if (!activeDrag || ev.pointerId !== activeDrag.pointerId) return;
       ev.preventDefault();
@@ -1011,15 +1015,16 @@
     };
 
     const finishDrag = (ev) => {
-      if (!activeDrag || (ev && ev.pointerId !== activeDrag.pointerId)) return;
+      if (!activeDrag || (ev && ev.pointerId !== undefined && ev.pointerId !== activeDrag.pointerId)) return;
       stopAutoScroll();
-      const { item, ghost, captureEl, pointerId } = activeDrag;
-      captureEl.removeEventListener('pointermove', onPointerMove);
-      captureEl.removeEventListener('pointerup', finishDrag);
-      captureEl.removeEventListener('pointercancel', finishDrag);
-      try { captureEl.releasePointerCapture(pointerId); } catch (_) {}
-      ghost.remove();
-      item.classList.remove('is-drag-placeholder');
+      const { pointerId } = activeDrag;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+      window.removeEventListener('touchmove', onTouchMovePrevent);
+      try { listEl.releasePointerCapture(pointerId); } catch (_) {}
+      document.querySelectorAll('.reorder-ghost').forEach((g) => g.remove());
+      listEl.querySelectorAll('.is-drag-placeholder').forEach((el) => el.classList.remove('is-drag-placeholder'));
       activeDrag = null;
       commitOrderFromDom();
     };
@@ -1034,6 +1039,8 @@
       // on mouse, dragging from anywhere on the row works immediately.
       if (ev.pointerType !== 'mouse' && !handle) return;
 
+      if (activeDrag) finishDrag();
+
       ev.preventDefault();
       const rect = item.getBoundingClientRect();
       const ghost = item.cloneNode(true);
@@ -1044,21 +1051,21 @@
       document.body.appendChild(ghost);
 
       item.classList.add('is-drag-placeholder');
-      const captureEl = handle || item;
-      try { captureEl.setPointerCapture(ev.pointerId); } catch (_) {}
+      // Capture on static listEl (NOT handle/item, because moving item via insertBefore breaks capture in Chrome!)
+      try { listEl.setPointerCapture(ev.pointerId); } catch (_) {}
 
       activeDrag = {
         item,
         ghost,
-        captureEl,
         pointerId: ev.pointerId,
         offsetY: ev.clientY - rect.top,
         clientY: ev.clientY,
       };
 
-      captureEl.addEventListener('pointermove', onPointerMove);
-      captureEl.addEventListener('pointerup', finishDrag);
-      captureEl.addEventListener('pointercancel', finishDrag);
+      window.addEventListener('pointermove', onPointerMove, { passive: false });
+      window.addEventListener('pointerup', finishDrag);
+      window.addEventListener('pointercancel', finishDrag);
+      window.addEventListener('touchmove', onTouchMovePrevent, { passive: false });
       scrollRaf = requestAnimationFrame(autoScrollStep);
     });
 
@@ -1961,6 +1968,7 @@
 
   function closeDrawer() {
     state.drawerSessionId = null;
+    document.querySelectorAll('.reorder-ghost').forEach((g) => g.remove());
     els.drawerBackdrop.classList.remove('open');
     els.detailDrawer.classList.remove('open');
     document.body.style.overflow = '';
