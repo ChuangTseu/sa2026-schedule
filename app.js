@@ -6,6 +6,7 @@
 (() => {
   'use strict';
 
+  const APP_VERSION = 'v1.4';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const THEME_KEY = 'sa2026_theme_v1';
@@ -1870,6 +1871,9 @@
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
+
+    const verEl = $('appVersion');
+    if (verEl) verEl.textContent = APP_VERSION;
 
     try {
       let data = window.__SA2026_DATA__ || null;

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sa2026-schedule-v7';
+const CACHE_NAME = 'sa2026-schedule-v8';
 const ASSETS = [
   './',
   './index.html',
@@ -28,21 +28,18 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
 
-  // Cache-first with background refresh for same-origin app & data files
+  // Network-first with instant offline cache fallback for same-origin app & data
   if (url.origin === self.location.origin) {
     event.respondWith(
-      caches.match(request).then((cached) => {
-        const networkFetch = fetch(request)
-          .then((resp) => {
-            if (resp && resp.ok) {
-              const copy = resp.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-            }
-            return resp;
-          })
-          .catch(() => cached);
-        return cached || networkFetch;
-      })
+      fetch(request)
+        .then((resp) => {
+          if (resp && resp.ok) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return resp;
+        })
+        .catch(() => caches.match(request))
     );
   }
 });
