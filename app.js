@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.6';
+  const APP_VERSION = 'v1.7';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -782,8 +782,9 @@
     }
 
     const laneHtml = packedLanes.map((lane) => {
-      const rowH = 62;
-      const laneHeight = Math.max(66, lane.rows.length * rowH + 8);
+      const hasSubInLane = lane.items.some((s) => s.presentations && s.presentations.length > 0);
+      const rowH = hasSubInLane ? 84 : 62;
+      const laneHeight = Math.max(rowH + 6, lane.rows.length * rowH + 8);
       const blocks = [];
       lane.rows.forEach((row, rIdx) => {
         row.forEach((s) => {
@@ -792,11 +793,47 @@
           const top = 6 + rIdx * rowH;
           const saveState = getSessionSaveState(s);
           const attendState = getSessionAttendState(s);
-          const pCnt = s.presentations.length ? ` · ${s.presentations.length} talks` : '';
+          const hasSub = s.presentations && s.presentations.length > 0;
+          const pCnt = hasSub ? ` · ${s.presentations.length} talks` : '';
           const prefix = `${attendState.any ? '✓ ' : ''}${saveState.any ? '★ ' : ''}`;
-          blocks.push(`<div class="tl-block ${saveState.any ? 'is-starred' : ''}" style="left:${left}px;width:${width}px;top:${top}px;--cat-color:${catColor(s.type)}" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="${escHtml(s.title)} (${fmtMin(s.startMin)}–${fmtMin(s.endMin)})">
-            <div class="tl-block-title">${prefix}${escHtml(s.title)}</div>
-            <div class="tl-block-sub">${fmtMin(s.startMin)}–${fmtMin(s.endMin)} · ${escHtml(s.type)}${pCnt}</div>
+
+          let subHtml = '';
+          if (hasSub) {
+            const sessDur = Math.max(1, s.endMin - s.startMin);
+            const n = s.presentations.length;
+            const distinctTimes = new Set(s.presentations.map((p) => `${p.startMin}-${p.endMin}`)).size > 1;
+            const showTitles = pxPerHour >= 220;
+            const segs = s.presentations.map((p, idx) => {
+              let lPct;
+              let wPct;
+              if (distinctTimes) {
+                const relStart = Math.max(0, Math.min(sessDur, p.startMin - s.startMin));
+                const relEnd = Math.max(relStart + 1, Math.min(sessDur, p.endMin - s.startMin));
+                lPct = (relStart / sessDur) * 100;
+                wPct = ((relEnd - relStart) / sessDur) * 100;
+              } else {
+                lPct = (idx / n) * 100;
+                wPct = (1 / n) * 100;
+              }
+              const pKey = `p:${s.id}::${p.id}`;
+              const pStarred = state.saved.has(pKey);
+              const pAttended = state.attended.has(pKey);
+              const segCls = `${pStarred ? 'is-starred' : ''} ${pAttended ? 'is-attended' : ''}`.trim();
+              const segPrefix = `${pAttended ? '✓' : ''}${pStarred ? '★' : ''}#${p.num}`;
+              const tip = `#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} · ${p.title}`;
+              return `<div class="tl-subtalk ${segCls}" style="left:${lPct.toFixed(2)}%;width:calc(${wPct.toFixed(2)}% - 2px);" data-action="open-drawer" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" title="${escHtml(tip)}">
+                <span>${segPrefix}</span>${showTitles ? `<span class="tl-subtalk-label">${escHtml(p.title)}</span>` : ''}
+              </div>`;
+            }).join('');
+            subHtml = `<div class="tl-subtrack">${segs}</div>`;
+          }
+
+          blocks.push(`<div class="tl-block ${hasSub ? 'has-subtalks' : ''} ${saveState.any ? 'is-starred' : ''}" style="left:${left}px;width:${width}px;top:${top}px;--cat-color:${catColor(s.type)}" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="${escHtml(s.title)} (${fmtMin(s.startMin)}–${fmtMin(s.endMin)})">
+            <div>
+              <div class="tl-block-title">${prefix}${escHtml(s.title)}</div>
+              <div class="tl-block-sub">${fmtMin(s.startMin)}–${fmtMin(s.endMin)} · ${escHtml(s.type)}${pCnt}</div>
+            </div>
+            ${subHtml}
           </div>`);
         });
       });
@@ -826,6 +863,7 @@
           <button class="qchip ${state.timelineZoom === 110 ? 'active' : ''}" data-zoom="110" type="button">Compact</button>
           <button class="qchip ${state.timelineZoom === 150 ? 'active' : ''}" data-zoom="150" type="button">Standard</button>
           <button class="qchip ${state.timelineZoom === 220 ? 'active' : ''}" data-zoom="220" type="button">Wide</button>
+          <button class="qchip ${state.timelineZoom === 340 ? 'active' : ''}" data-zoom="340" type="button">XL</button>
           ${showNowLine ? '<button class="qchip live-chip active" id="tlJumpNow" type="button">Jump to NOW</button>' : ''}
         </div>
       </div>
