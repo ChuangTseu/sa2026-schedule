@@ -585,10 +585,15 @@
       </div>` : ''}
 
       <div class="card-footer">
-        ${hasPapers ? `<button class="expand-papers-btn" data-action="toggle-papers" data-sid="${escHtml(s.id)}" type="button">
+        ${isFastForwardSession(s) ? (() => {
+          const stats = getTechPaperStats();
+          return `<button class="expand-papers-btn" data-action="open-drawer" data-sid="${escHtml(s.id)}" type="button" style="border-color:color-mix(in srgb, var(--accent) 45%, var(--border));color:var(--accent-ink);background:var(--accent-soft);">
+            ⚡ Rapid-Star All ${stats.total} Tech Papers${stats.starred > 0 ? ` (${stats.starred} ★)` : ''}
+          </button>`;
+        })() : (hasPapers ? `<button class="expand-papers-btn" data-action="toggle-papers" data-sid="${escHtml(s.id)}" type="button">
           ${state.expandedCards.has(s.id) ? '▾ Hide' : '▸ Show'} ${s.presentations.length} ${s.presentations.length === 1 ? 'talk' : 'papers/talks'}
           ${saveState.childCount > 0 ? ` (${saveState.childCount} ★)` : ''}
-        </button>` : `<span style="font-size:11.5px;color:var(--ink-3);">${s.topics.slice(0, 2).map(escHtml).join(' · ')}</span>`}
+        </button>` : `<span style="font-size:11.5px;color:var(--ink-3);">${s.topics.slice(0, 2).map(escHtml).join(' · ')}</span>`)}
         <button class="details-link-btn" data-action="open-drawer" data-sid="${escHtml(s.id)}" type="button">Details →</button>
       </div>
     </article>`;
@@ -873,6 +878,147 @@
   }
 
   /* ------------------------------------------------------------------------
+     Technical Papers Fast Forward Rapid-Star Companion
+     ------------------------------------------------------------------------ */
+
+  function isFastForwardSession(s) {
+    return Boolean(s && (s.sessionId === 'sess169' || /technical papers fast forward/i.test(s.title)));
+  }
+
+  function getTechPaperSessions() {
+    if (!state.data) return [];
+    return state.data.sessions.filter(
+      (s) => s.type === 'Technical Papers' && s.presentations && s.presentations.length > 0
+    );
+  }
+
+  function getTechPaperStats() {
+    const sessions = getTechPaperSessions();
+    let total = 0;
+    let starred = 0;
+    for (const s of sessions) {
+      for (const p of s.presentations) {
+        total++;
+        if (state.saved.has(`p:${s.id}::${p.id}`)) starred++;
+      }
+    }
+    return { sessions: sessions.length, total, starred };
+  }
+
+  function findFastForwardSessionId() {
+    if (!state.data) return null;
+    const found = state.data.sessions.find((s) => isFastForwardSession(s));
+    return found ? found.id : null;
+  }
+
+  const ffUi = {
+    query: '',
+    day: 'all',
+    starredOnly: false,
+    mode: 'auto', // 'auto' (stage order if available else session), 'stage', 'session'
+  };
+
+  function renderFastForwardList(container) {
+    const tpSessions = getTechPaperSessions();
+    const dayShort = new Map(state.data.meta.days.map((d) => [d.date, d.label]));
+    const explicitOrder = (state.data.meta && state.data.meta.fastForwardOrder) || [];
+    const hasStageOrder = explicitOrder.length >= 50;
+    const activeMode = ffUi.mode === 'auto' ? (hasStageOrder ? 'stage' : 'session') : ffUi.mode;
+
+    const tokens = ffUi.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const stats = getTechPaperStats();
+
+    const starredBtn = $('ffStarredOnlyBtn');
+    if (starredBtn) {
+      starredBtn.textContent = `★ Starred (${stats.starred})`;
+      starredBtn.classList.toggle('active', ffUi.starredOnly);
+    }
+
+    const matchPaper = (s, p) => {
+      if (ffUi.day !== 'all' && s.date !== ffUi.day) return false;
+      if (ffUi.starredOnly && !state.saved.has(`p:${s.id}::${p.id}`)) return false;
+      if (!tokens.length) return true;
+      const hay = `${s.title.toLowerCase()} ${p._search}`;
+      return tokens.every((t) => hay.includes(t));
+    };
+
+    const renderPaperRow = (s, p, stageNum = null) => {
+      const pKey = `p:${s.id}::${p.id}`;
+      const pStarred = state.saved.has(pKey);
+      const authors = (p.presenters || []).slice(0, 4).map((a) => a.name).join(', ') + ((p.presenters || []).length > 4 ? ' et al.' : '');
+      const insts = (p.institutions || []).slice(0, 3).join(' · ');
+      const dLbl = dayShort.get(s.date) || s.date;
+      const fl = shortFloor(s.floor);
+      const roomShort = (s.room || '').replace(/,\s*Level\s*\d+M?/i, '');
+      const slotMeta = stageNum !== null
+        ? `#${stageNum} · ${dLbl} ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} · ${roomShort}${fl ? ` (${fl})` : ''}`
+        : `#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)}`;
+
+      return `<div class="ff-paper-card ${pStarred ? 'is-starred' : ''}" data-ff-paper-card="${escHtml(pKey)}">
+        <div class="ff-paper-row">
+          ${p.image ? `<img class="ff-paper-thumb" src="${escHtml(p.image)}" alt="" loading="lazy" />` : ''}
+          <div class="ff-paper-body">
+            <div class="mini-paper-time">${escHtml(slotMeta)}</div>
+            <div class="ff-paper-title" data-action="ff-toggle-abs">${highlightText(p.title, tokens)}</div>
+            <div class="ff-paper-sub">
+              ${stageNum !== null ? `<strong>${escHtml(s.title)}</strong> · ` : ''}${highlightText(authors, tokens)}${insts ? ` — ${highlightText(insts, tokens)}` : ''}
+            </div>
+          </div>
+          <button class="star-btn ${pStarred ? 'starred' : ''}" data-action="ff-star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this paper's actual talk slot (${escHtml(dLbl)} ${fmtMin(p.startMin)})">${pStarred ? '★' : '☆'}</button>
+        </div>
+        ${p.abstract
+          ? `<div class="ff-paper-abs">${highlightText(p.abstract, tokens)}<div style="margin-top:6px;"><a href="${escHtml(p.url)}" target="_blank" rel="noopener">Official Linklings page ↗</a></div></div>`
+          : `<div class="ff-paper-abs"><a href="${escHtml(p.url)}" target="_blank" rel="noopener">Read abstract on official Linklings page ↗</a></div>`}
+      </div>`;
+    };
+
+    if (activeMode === 'stage' && hasStageOrder) {
+      const byPresId = new Map();
+      for (const s of tpSessions) {
+        for (const p of s.presentations) {
+          if (p.presId && !byPresId.has(p.presId)) byPresId.set(p.presId, { s, p });
+        }
+      }
+      const rows = [];
+      let idx = 0;
+      for (const pid of explicitOrder) {
+        const rec = byPresId.get(pid);
+        if (!rec) continue;
+        idx++;
+        if (matchPaper(rec.s, rec.p)) rows.push(renderPaperRow(rec.s, rec.p, idx));
+      }
+      container.innerHTML = rows.length
+        ? `<div style="display:flex;flex-direction:column;gap:7px;">${rows.join('')}</div>`
+        : `<div class="empty-state" style="padding:28px 16px;"><h3>No matching papers</h3><p>Try clearing your filter.</p></div>`;
+      return;
+    }
+
+    const blocks = [];
+    for (const s of tpSessions) {
+      const matched = s.presentations.filter((p) => matchPaper(s, p));
+      if (!matched.length) continue;
+      const wholeStarred = state.saved.has(`s:${s.id}`);
+      const dLbl = dayShort.get(s.date) || s.date;
+      const fl = shortFloor(s.floor);
+      const roomShort = (s.room || '').replace(/,\s*Level\s*\d+M?/i, '');
+      blocks.push(`<div class="ff-session-block">
+        <div class="ff-session-head">
+          <div style="min-width:0;">
+            <div class="ff-session-title">${highlightText(s.title, tokens)}</div>
+            <div class="ff-session-meta">${escHtml(dLbl)} · ${fmtMin(s.startMin)}–${fmtMin(s.endMin)} · ${escHtml(roomShort)}${fl ? ` (${escHtml(fl)})` : ''}</div>
+          </div>
+          <button class="qchip ${wholeStarred ? 'active' : ''}" data-action="ff-star-session" data-sid="${escHtml(s.id)}" type="button" title="Star this entire Technical Papers session">${wholeStarred ? '★ Session' : '☆ Session'}</button>
+        </div>
+        ${matched.map((p) => renderPaperRow(s, p, null)).join('')}
+      </div>`);
+    }
+
+    container.innerHTML = blocks.length
+      ? blocks.join('')
+      : `<div class="empty-state" style="padding:28px 16px;"><h3>No matching papers</h3><p>Try clearing your Fast Forward filter or switching off Starred Only.</p></div>`;
+  }
+
+  /* ------------------------------------------------------------------------
      Detail Slide-Over Drawer
      ------------------------------------------------------------------------ */
 
@@ -883,10 +1029,11 @@
 
     const saveState = getSessionSaveState(s);
     const dayObj = state.data.meta.days.find((d) => d.date === s.date);
+    const isFF = isFastForwardSession(s);
 
     els.drawerBadges.innerHTML = `
       <span class="type-badge" style="--cat-color:${catColor(s.type)}">${escHtml(s.type)}</span>
-      ${s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : ''}
+      ${isFF ? '<span class="key-badge">⚡ Rapid-Star Mode</span>' : (s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : '')}
       ${s.floor && s.floor !== 'Other' ? `<span class="floor-pill">${escHtml(s.floor)}</span>` : ''}
     `;
 
@@ -932,6 +1079,31 @@
         </div>`
       : '';
 
+    const ffStats = isFF ? getTechPaperStats() : null;
+    const hasStageOrder = isFF && ((state.data.meta && state.data.meta.fastForwardOrder) || []).length >= 50;
+    const ffSectionHtml = isFF
+      ? `<div style="font-size:13px;color:var(--ink-2);line-height:1.45;">
+          Tap <strong>☆</strong> on any paper below as it flashes on stage—it immediately adds that paper's <strong>real Tue–Fri 20-minute talk slot</strong> (with room &amp; conflict detection) to <strong>My Plan</strong>. Tap any title to peek at its abstract.
+        </div>
+        <div class="ff-controls">
+          <div class="ff-controls-row">
+            <input id="ffSearchInput" class="ff-search" type="search" value="${escHtml(ffUi.query)}" placeholder="Quick-filter ${ffStats.total} papers by title, session, author, or lab…" autocomplete="off" />
+            <button id="ffStarredOnlyBtn" class="qchip ${ffUi.starredOnly ? 'active' : ''}" type="button">★ Starred (${ffStats.starred})</button>
+          </div>
+          <div class="ff-controls-row">
+            <select id="ffDayFilter" class="filter-select" style="width:auto;height:32px;font-size:12px;">
+              <option value="all" ${ffUi.day === 'all' ? 'selected' : ''}>All Tech Paper Days (${ffStats.sessions} sessions)</option>
+              ${state.data.meta.days.filter((d) => d.date !== '2026-11-30').map((d) => `<option value="${d.date}" ${ffUi.day === d.date ? 'selected' : ''}>${escHtml(d.full)}</option>`).join('')}
+            </select>
+            ${hasStageOrder ? `
+              <button class="qchip ${ffUi.mode !== 'session' ? 'active' : ''}" id="ffModeStage" type="button" style="font-size:11.5px;">Stage Order</button>
+              <button class="qchip ${ffUi.mode === 'session' ? 'active' : ''}" id="ffModeSession" type="button" style="font-size:11.5px;">By Session</button>
+            ` : ''}
+          </div>
+        </div>
+        <div id="ffListContainer"></div>`
+      : '';
+
     els.drawerBody.innerHTML = `
       <h2 class="drawer-title" id="drawerTitle">${escHtml(s.title)}</h2>
 
@@ -966,6 +1138,7 @@
       </div>` : ''}
 
       ${presentersHtml}
+      ${ffSectionHtml}
       ${papersHtml}
 
       ${(s.topics.length || s.passTiers.length) ? `<div>
@@ -990,6 +1163,45 @@
         url: s.url,
       }], `${s.sessionId}.ics`);
     });
+
+    if (isFF) {
+      const ffContainer = $('ffListContainer');
+      renderFastForwardList(ffContainer);
+
+      let ffTimer = null;
+      const ffInput = $('ffSearchInput');
+      ffInput.addEventListener('input', () => {
+        clearTimeout(ffTimer);
+        ffTimer = setTimeout(() => {
+          ffUi.query = ffInput.value;
+          renderFastForwardList(ffContainer);
+        }, 90);
+      });
+      $('ffStarredOnlyBtn').addEventListener('click', () => {
+        ffUi.starredOnly = !ffUi.starredOnly;
+        renderFastForwardList(ffContainer);
+      });
+      $('ffDayFilter').addEventListener('change', (ev) => {
+        ffUi.day = ev.target.value;
+        renderFastForwardList(ffContainer);
+      });
+      const mStage = $('ffModeStage');
+      const mSess = $('ffModeSession');
+      if (mStage && mSess) {
+        mStage.addEventListener('click', () => {
+          ffUi.mode = 'stage';
+          mStage.classList.add('active');
+          mSess.classList.remove('active');
+          renderFastForwardList(ffContainer);
+        });
+        mSess.addEventListener('click', () => {
+          ffUi.mode = 'session';
+          mSess.classList.add('active');
+          mStage.classList.remove('active');
+          renderFastForwardList(ffContainer);
+        });
+      }
+    }
 
     els.drawerBackdrop.classList.add('open');
     els.detailDrawer.classList.add('open');
@@ -1327,6 +1539,14 @@
       els.filterToggleBtn.setAttribute('aria-expanded', String(open));
     });
 
+    const ffBtn = $('fastForwardQuickBtn');
+    if (ffBtn) {
+      ffBtn.addEventListener('click', () => {
+        const ffId = findFastForwardSessionId();
+        if (ffId) openDrawer(ffId);
+      });
+    }
+
     els.quickChips.addEventListener('click', (e) => {
       const chip = e.target.closest('.qchip[data-quick]');
       if (!chip) return;
@@ -1392,6 +1612,29 @@
         toggleSavePres(sid, pid);
         render();
         if (state.drawerSessionId === sid) openDrawer(sid);
+      } else if (action === 'ff-star-paper') {
+        // Zero-scroll-jump rapid starring inside Fast Forward mode!
+        e.stopPropagation();
+        toggleSavePres(sid, pid);
+        const nowStarred = state.saved.has(`p:${sid}::${pid}`);
+        target.classList.toggle('starred', nowStarred);
+        target.textContent = nowStarred ? '★' : '☆';
+        const card = target.closest('.ff-paper-card');
+        if (card) card.classList.toggle('is-starred', nowStarred);
+        const stats = getTechPaperStats();
+        const stBtn = $('ffStarredOnlyBtn');
+        if (stBtn) stBtn.textContent = `★ Starred (${stats.starred})`;
+        render();
+      } else if (action === 'ff-star-session') {
+        e.stopPropagation();
+        toggleSaveSession(sid);
+        const nowStarred = state.saved.has(`s:${sid}`);
+        target.classList.toggle('active', nowStarred);
+        target.textContent = nowStarred ? '★ Session' : '☆ Session';
+        render();
+      } else if (action === 'ff-toggle-abs') {
+        const card = target.closest('.ff-paper-card');
+        if (card) card.classList.toggle('show-abs');
       } else if (action === 'export-single-paper') {
         const rec = state.presLookup.get(`${sid}::${pid}`);
         if (rec) {

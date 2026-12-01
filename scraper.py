@@ -484,6 +484,20 @@ def main():
     floors = [f for f in floor_order if f in found_floors] + sorted(found_floors - set(floor_order))
     rooms = sorted({s["room"] for s in all_sessions if s["room"]})
 
+    # Capture exact Technical Papers Fast Forward order from sess169 if listed
+    ff_order = []
+    try:
+        ff_html = fetch_text(f"{BASE_URL}/?post_type=page&p=16&sess=sess169", timeout=15, retries=2)
+        seen_ff = set()
+        for m_ff in re.finditer(r'p=15&(?:amp;)?id=([a-zA-Z0-9_]+)', ff_html):
+            pid = m_ff.group(1)
+            if pid not in seen_ff:
+                seen_ff.add(pid)
+                ff_order.append(pid)
+        print(f"    Fast Forward (sess169) explicit paper links found: {len(ff_order)}", flush=True)
+    except Exception as e:
+        print(f"    Fast Forward order lookup skipped: {e}", flush=True)
+
     output = {
         "meta": {
             "conference": "SIGGRAPH Asia 2026",
@@ -498,6 +512,7 @@ def main():
             "passTiers": pass_tiers,
             "floors": floors,
             "rooms": rooms,
+            "fastForwardOrder": ff_order,
             "counts": {
                 "sessions": len(all_sessions),
                 "presentations": sum(len(s["presentations"]) for s in all_sessions),
