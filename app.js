@@ -801,6 +801,7 @@
         <button class="qchip ${state.myFilter === 'all' ? 'active' : ''}" data-my-filter="all" type="button">All Saved (${entries.length})</button>
         <button class="qchip ${state.myFilter === 'unsynced' ? 'active' : ''}" data-my-filter="unsynced" type="button">New · Not in Linklings (${unsyncedTotal})</button>
         <button class="qchip ${state.myFilter === 'synced' ? 'active' : ''}" data-my-filter="synced" type="button">✓ In Linklings (${syncedTotal})</button>
+        ${unsyncedTotal > 0 ? `<button class="qchip" id="markAllSyncedBtn" type="button" title="Mark all currently saved items as already in Linklings">✓ Mark All Synced</button>` : ''}
       </div>` : ''}`;
 
     const conflictBanner = conflictsByKey.size > 0
@@ -893,6 +894,16 @@
         render();
       });
     });
+
+    const markAllBtn = $('markAllSyncedBtn');
+    if (markAllBtn) {
+      markAllBtn.addEventListener('click', () => {
+        entries.forEach((e) => state.synced.add(e.key));
+        persistSaved();
+        render();
+        showToast(`Marked all ${entries.length} saved items as synced with Linklings ✓`);
+      });
+    }
 
     const expBtn = $('exportIcsBtn');
     if (expBtn) expBtn.addEventListener('click', () => exportIcs(entries, 'sa2026-my-schedule.ics'));
@@ -1430,8 +1441,34 @@
       const text = String(reader.result || '').replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '');
       const events = text.split('BEGIN:VEVENT').slice(1);
       let matched = 0;
+      let newlyAdded = 0;
 
-      const normTitle = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const decodeHtml = (t) => String(t || '')
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;|&apos;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>');
+      const normTitle = (t) => decodeHtml(t).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+      const findByPresId = (pid, preferredSessId = '') => {
+        if (preferredSessId) {
+          for (const s of state.data.sessions) {
+            if (s.sessionId === preferredSessId) {
+              const p = s.presentations.find((x) => x.presId === pid);
+              if (p) return `p:${s.id}::${p.id}`;
+              if (s.singlePresId === pid) return `s:${s.id}`;
+            }
+          }
+        }
+        // Fallback across all sessions (handles Fast Forward sess169--papers_XXXX!)
+        for (const s of state.data.sessions) {
+          if (s.singlePresId === pid) return `s:${s.id}`;
+          const p = s.presentations.find((x) => x.presId === pid);
+          if (p) return `p:${s.id}::${p.id}`;
+        }
+        return null;
+      };
 
       for (const raw of events) {
         const block = raw.split('END:VEVENT')[0];
@@ -1444,31 +1481,33 @@
         const url = getField('URL');
         const desc = getField('DESCRIPTION');
         const dtStart = getField('DTSTART');
+        const dateHint = dtStart.match(/^(\d{4})(\d{2})(\d{2})/) ? `${RegExp.$1}-${RegExp.$2}-${RegExp.$3}` : '';
 
-        // Strategy 1: match sessXXX--presID or sessXXX in UID / URL / DESCRIPTION
+        // Strategy 1: match sessXXX--presID or id=presID in UID / URL / DESCRIPTION
         const combined = `${uid} ${url} ${desc}`;
         let foundKey = null;
 
         const mPair = combined.match(/(sess\d+)--([a-zA-Z0-9_]+)/);
         if (mPair) {
-          const [, sid, pid] = mPair;
-          for (const s of state.data.sessions) {
-            if (s.sessionId === sid) {
-              const p = s.presentations.find((x) => x.presId === pid);
-              if (p) { foundKey = `p:${s.id}::${p.id}`; break; }
-              if (s.singlePresId === pid) { foundKey = `s:${s.id}`; break; }
-            }
-          }
+          foundKey = findByPresId(mPair[2], mPair[1]);
         }
 
         if (!foundKey) {
           const mId = combined.match(/[?&]id=([a-zA-Z0-9_]+)/);
-          if (mId) {
-            const pid = mId[1];
-            for (const s of state.data.sessions) {
-              if (s.singlePresId === pid) { foundKey = `s:${s.id}`; break; }
-              const p = s.presentations.find((x) => x.presId === pid);
-              if (p) { foundKey = `p:${s.id}::${p.id}`; break; }
+          if (mId) foundKey = findByPresId(mId[1]);
+        }
+
+        // Strategy 1b: match standalone sessXXX (for whole-session events without id=)
+        if (!foundKey) {
+          const mSess = combined.match(/\b(sess\d+)\b/);
+          if (mSess) {
+            const sid = mSess[1];
+            const candidates = state.data.sessions.filter((s) => s.sessionId === sid);
+            if (candidates.length === 1) {
+              foundKey = `s:${candidates[0].id}`;
+            } else if (candidates.length > 1) {
+              const best = candidates.find((s) => !dateHint || s.date === dateHint || Math.abs(Date.parse(s.date) - Date.parse(dateHint)) <= 86400000) || candidates[0];
+              foundKey = `s:${best.id}`;
             }
           }
         }
@@ -1476,7 +1515,6 @@
         // Strategy 2: match normalized SUMMARY (+ optional DTSTART day)
         if (!foundKey && summary) {
           const ns = normTitle(summary);
-          const dateHint = dtStart.match(/^(\d{4})(\d{2})(\d{2})/) ? `${RegExp.$1}-${RegExp.$2}-${RegExp.$3}` : '';
           for (const s of state.data.sessions) {
             if (normTitle(s.title) === ns && (!dateHint || s.date === dateHint || Math.abs(Date.parse(s.date) - Date.parse(dateHint)) <= 86400000)) {
               foundKey = `s:${s.id}`;
@@ -1493,6 +1531,7 @@
         }
 
         if (foundKey) {
+          if (!state.saved.has(foundKey)) newlyAdded++;
           state.saved.add(foundKey);
           state.synced.add(foundKey);
           matched++;
@@ -1503,8 +1542,8 @@
       updateSavedIndicators();
       render();
       showToast(matched > 0
-        ? `Imported & marked ${matched} of ${events.length} events as synced with Linklings!`
-        : `No matching SIGGRAPH Asia 2026 events found in ${file.name}`);
+        ? `File had ${events.length} events: matched ${matched} (${newlyAdded} new) & marked synced ✓`
+        : `No matching SIGGRAPH Asia 2026 events found in ${file.name} (${events.length} events)`);
     };
     reader.readAsText(file);
   }
