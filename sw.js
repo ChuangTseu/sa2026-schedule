@@ -1,9 +1,9 @@
-const CACHE_NAME = 'sa2026-schedule-v28';
+const CACHE_NAME = 'sa2026-schedule-v29';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=1.13.2',
-  './app.js?v=1.13.2',
+  './styles.css?v=1.13.3',
+  './app.js?v=1.13.3',
   './manifest.json',
   './icon.svg',
   './data/schedule.json',

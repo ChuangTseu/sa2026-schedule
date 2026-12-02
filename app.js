@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.13.2';
+  const APP_VERSION = 'v1.13.3';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -296,7 +296,7 @@
       state.hidden.delete(sessId);
       if (state.hidden.size === 0) state.showHiddenOnly = false;
       persistSaved();
-      showToast('Restored session to agenda');
+      showToast('Unhidden — restored to Agenda & Timeline');
       return false;
     }
     state.hidden.add(sessId);
@@ -967,7 +967,7 @@
           ${saveState.childCount > 0 ? ` (${saveState.childCount} ★)` : ''}
         </button>` : `<span style="font-size:11.5px;color:var(--ink-3);">${s.topics.slice(0, 2).map(escHtml).join(' · ')}</span>`)}
         <div style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;">
-          <button class="details-link-btn" data-action="toggle-hidden" data-sid="${escHtml(s.id)}" type="button" style="margin-left:0;${isHidden ? 'color:var(--accent);font-weight:700;' : ''}" title="${isHidden ? 'Restore session to Agenda & Timeline' : 'Hide session from Agenda & Timeline'}">${isHidden ? 'Restore' : 'Hide'}</button>
+          <button class="details-link-btn" data-action="toggle-hidden" data-sid="${escHtml(s.id)}" type="button" style="margin-left:0;${isHidden ? 'color:var(--accent);font-weight:700;' : ''}" title="${isHidden ? 'Unhide session in Agenda & Timeline' : 'Hide session from Agenda & Timeline'}">${isHidden ? 'Unhide' : 'Hide'}</button>
           <button class="details-link-btn" data-action="open-drawer" data-sid="${escHtml(s.id)}" type="button" style="margin-left:0;">Details →</button>
         </div>
       </div>
@@ -2182,10 +2182,11 @@
       </div>
 
       <div class="drawer-action-row">
+        ${state.hidden.has(s.id) ? `<button class="primary-btn" data-action="toggle-hidden" data-sid="${escHtml(s.id)}" type="button">👁 Unhide</button>` : ''}
         <button class="secondary-btn" data-action="toggle-going" data-key="s:${escHtml(s.id)}" type="button" ${goingState.whole ? 'style="background:var(--going-soft);border-color:color-mix(in srgb, var(--going) 55%, var(--border));color:var(--going);font-weight:700;"' : ''}>
           ${goingState.whole ? '♥ Going' : '♡ Going'}
         </button>
-        <button class="${saveState.whole ? 'secondary-btn' : 'primary-btn'}" data-action="star-session" data-sid="${escHtml(s.id)}" type="button">
+        <button class="${saveState.whole || state.hidden.has(s.id) ? 'secondary-btn' : 'primary-btn'}" data-action="star-session" data-sid="${escHtml(s.id)}" type="button">
           ${saveState.whole ? '★ Saved in My Plan' : '☆ Add Session to My Plan'}
         </button>
         <button class="secondary-btn" data-action="toggle-attended" data-key="s:${escHtml(s.id)}" type="button" ${attendState.whole ? 'style="background:var(--live-soft);border-color:color-mix(in srgb, var(--live) 55%, var(--border));color:var(--live);"' : ''}>
@@ -2194,9 +2195,7 @@
         ${saveState.whole || sessSkipped ? `<button class="secondary-btn" data-action="toggle-skipped" data-key="s:${escHtml(s.id)}" type="button" ${sessSkipped ? 'style="border-style:dashed;opacity:0.85;"' : ''}>
           ${sessSkipped ? '✕ Won\'t Go (Undo)' : '✕ Won\'t Go'}
         </button>` : ''}
-        <button class="secondary-btn" data-action="toggle-hidden" data-sid="${escHtml(s.id)}" type="button">
-          ${state.hidden.has(s.id) ? 'Restore to Agenda' : 'Hide'}
-        </button>
+        ${!state.hidden.has(s.id) ? `<button class="secondary-btn" data-action="toggle-hidden" data-sid="${escHtml(s.id)}" type="button">Hide</button>` : ''}
         <button class="secondary-btn" id="drawerExportIcsBtn" type="button">↓ .ics</button>
         <a class="secondary-btn" href="${escHtml(s.url)}" target="_blank" rel="noopener">Official Page ↗</a>
       </div>
