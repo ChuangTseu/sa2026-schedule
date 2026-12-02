@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.13.3';
+  const APP_VERSION = 'v1.13.4';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -1429,7 +1429,12 @@
     const shell = $('timelineShell');
     if (shell) {
       if (showNowLine) {
-        const scrollNow = () => shell.scrollTo({ left: Math.max(0, nowLeftPx - 140), behavior: 'smooth' });
+        const scrollNow = () => {
+          const curNow = getMytNow();
+          const curPx = ((curNow.minutes - minStart) / 60) * pxPerHour;
+          shell.querySelectorAll('.tl-now-line').forEach((ln) => { ln.style.left = `${curPx}px`; });
+          shell.scrollTo({ left: Math.max(0, curPx - 140), behavior: 'smooth' });
+        };
         const jumpBtn = $('tlJumpNow');
         if (jumpBtn) jumpBtn.addEventListener('click', scrollNow);
       }
@@ -1844,7 +1849,7 @@
         </div>`;
       }).join('');
 
-      calendarHtml = `<div class="gcal-shell" id="gcalShell" data-day="${escHtml(activeDay)}">
+      calendarHtml = `<div class="gcal-shell" id="gcalShell" data-day="${escHtml(activeDay)}" data-min-start="${minStart}" data-px-per-hour="${PX_PER_HOUR}">
         <div class="gcal-grid" style="height:${gridHeight}px">
           ${hourRows.join('')}
           <div class="gcal-events-layer">${eventsHtml}</div>
@@ -1900,7 +1905,15 @@
       const jumpBtn = $('gcalJumpNowBtn');
       if (jumpBtn && showNowLine) {
         jumpBtn.addEventListener('click', () => {
-          gcalShell.scrollTo({ top: Math.max(0, nowTopPx - 120), behavior: 'smooth' });
+          const curNow = getMytNow();
+          const curTop = ((curNow.minutes - minStart) / 60) * PX_PER_HOUR;
+          const nowLn = gcalShell.querySelector('.gcal-now-line');
+          if (nowLn) {
+            nowLn.style.top = `${curTop.toFixed(1)}px`;
+            const pill = nowLn.querySelector('.gcal-now-pill');
+            if (pill) pill.textContent = curNow.label;
+          }
+          gcalShell.scrollTo({ top: Math.max(0, curTop - 120), behavior: 'smooth' });
         });
       }
       if (prevScrollTop !== null) {
@@ -2682,9 +2695,51 @@
     });
   }
 
-  function updateClock() {
+  let lastClockKey = '';
+
+  function syncNowLines(now) {
+    const tlShell = $('timelineShell');
+    if (tlShell && tlShell.dataset.day === now.date) {
+      const minStart = Number(tlShell.dataset.minStart);
+      const pxPerHour = Number(tlShell.dataset.pxPerHour);
+      if (Number.isFinite(minStart) && Number.isFinite(pxPerHour) && pxPerHour > 0) {
+        const leftPx = ((now.minutes - minStart) / 60) * pxPerHour;
+        tlShell.querySelectorAll('.tl-now-line').forEach((ln) => {
+          ln.style.left = `${leftPx}px`;
+        });
+      }
+    }
+    const gcShell = $('gcalShell');
+    if (gcShell && gcShell.dataset.day === now.date) {
+      const minStart = Number(gcShell.dataset.minStart);
+      const pxPerHour = Number(gcShell.dataset.pxPerHour);
+      if (Number.isFinite(minStart) && Number.isFinite(pxPerHour) && pxPerHour > 0) {
+        const topPx = ((now.minutes - minStart) / 60) * pxPerHour;
+        const nowLn = gcShell.querySelector('.gcal-now-line');
+        if (nowLn) {
+          nowLn.style.top = `${topPx.toFixed(1)}px`;
+          const pill = nowLn.querySelector('.gcal-now-pill');
+          if (pill) pill.textContent = now.label;
+        }
+      }
+    }
+  }
+
+  function updateClock(forceRefresh = false) {
     const now = getMytNow();
     els.mytClock.textContent = `${now.label}`;
+    const clockKey = `${now.date}|${now.minutes}`;
+    const minuteChanged = lastClockKey !== '' && lastClockKey !== clockKey;
+    lastClockKey = clockKey;
+
+    syncNowLines(now);
+
+    if ((minuteChanged || forceRefresh) && state.data) {
+      const drawerOpen = els.detailDrawer && els.detailDrawer.classList.contains('open');
+      if (!drawerOpen) {
+        render();
+      }
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -3024,7 +3079,13 @@
   async function boot() {
     initTheme();
     updateClock();
-    setInterval(updateClock, 30000);
+    setInterval(() => updateClock(false), 15000);
+    const onWake = () => {
+      if (!document.hidden) updateClock(true);
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('pageshow', onWake);
     loadSaved();
     if (els.hideSkippedToggle) els.hideSkippedToggle.checked = state.hideSkipped;
     if (els.includeHiddenToggle) els.includeHiddenToggle.checked = state.includeHidden;
