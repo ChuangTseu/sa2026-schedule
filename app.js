@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.13';
+  const APP_VERSION = 'v1.13.1';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -470,6 +470,10 @@
     return buildEntriesFromKeys(state.attended);
   }
 
+  function getMyScheduleEntries() {
+    return buildEntriesFromKeys(new Set([...state.going, ...state.attended]));
+  }
+
   function copyAttendedRecap() {
     const list = getAttendedEntries();
     if (!list.length) return;
@@ -691,7 +695,7 @@
     const now = getMytNow();
     const counts = new Map();
     if (state.view === 'schedule') {
-      for (const e of getGoingEntries()) {
+      for (const e of getMyScheduleEntries()) {
         counts.set(e.date, (counts.get(e.date) || 0) + 1);
       }
     } else {
@@ -710,7 +714,7 @@
       return `<button class="day-pill ${active}" data-day="${d.date}" role="tab" aria-selected="${state.day === d.date}" type="button">
         ${isToday ? '<span class="today-tag" title="Today in KL"></span>' : ''}
         <span>${escHtml(d.label)}</span>
-        <span class="day-cnt">${state.view === 'schedule' && cnt > 0 ? `♥${cnt}` : cnt}</span>
+        <span class="day-cnt">${cnt}</span>
       </button>`;
     });
 
@@ -1684,12 +1688,12 @@
   function renderMyScheduleCalendarView() {
     const now = getMytNow();
     const validDays = state.data.meta.days.map((d) => d.date);
-    const allGoing = getGoingEntries();
+    const allSched = getMyScheduleEntries();
 
     // Vertical Google Calendar view always focuses on a single day
     let activeDay = state.day;
     if (!validDays.includes(activeDay)) {
-      activeDay = validDays.includes(now.date) ? now.date : (allGoing[0] ? allGoing[0].date : '2026-12-01');
+      activeDay = validDays.includes(now.date) ? now.date : (allSched[0] ? allSched[0].date : '2026-12-01');
       state.day = activeDay;
       renderDayStrip();
     }
@@ -1698,9 +1702,11 @@
     const prevScrollTop = prevShell && prevShell.dataset.day === activeDay ? prevShell.scrollTop : null;
 
     const dayObj = state.data.meta.days.find((d) => d.date === activeDay);
-    const dayGoing = allGoing.filter((e) => e.date === activeDay);
-    const allDayItems = dayGoing.filter((e) => (e.endMin - e.startMin) > 240);
-    const timedItems = dayGoing.filter((e) => (e.endMin - e.startMin) <= 240);
+    const dayItems = allSched.filter((e) => e.date === activeDay);
+    const dayGoingCount = dayItems.filter((e) => state.going.has(e.key)).length;
+    const dayAttendedCount = dayItems.filter((e) => state.attended.has(e.key)).length;
+    const allDayItems = dayItems.filter((e) => (e.endMin - e.startMin) > 240);
+    const timedItems = dayItems.filter((e) => (e.endMin - e.startMin) <= 240);
 
     // Starred (non-skipped) items on this day for the quick lock-in picker
     const dayStarred = getMyPlanEntries().filter((e) => e.date === activeDay && !state.skipped.has(e.key));
@@ -1717,15 +1723,20 @@
     const showNowLine = activeDay === now.date && now.minutes >= minStart && now.minutes <= endHour * 60;
     const nowTopPx = ((now.minutes - minStart) / 60) * PX_PER_HOUR;
 
+    const subBits = [`<strong>${dayItems.length}</strong> on this day`];
+    if (dayGoingCount) subBits.push(`<strong>${dayGoingCount}</strong> going ♥`);
+    if (dayAttendedCount) subBits.push(`<strong>${dayAttendedCount}</strong> attended ✓`);
+    subBits.push(`<strong>${allSched.length}</strong> total`);
+
     const toolbarHtml = `
       <div class="gcal-toolbar">
         <div>
-          <h2>♥ ${escHtml(dayObj ? dayObj.full : activeDay)}</h2>
-          <p><strong>${dayGoing.length}</strong> confirmed on this day · <strong>${allGoing.length}</strong> total across conference.</p>
+          <h2>${escHtml(dayObj ? dayObj.full : activeDay)}</h2>
+          <p>${subBits.join(' · ')}.</p>
         </div>
         <div class="gcal-actions">
           ${showNowLine ? '<button class="qchip live-chip active" id="gcalJumpNowBtn" type="button">● Jump to NOW</button>' : ''}
-          <button class="primary-btn" id="gcalExportIcsBtn" type="button" ${allGoing.length ? '' : 'disabled'}>↓ Export Going .ics</button>
+          <button class="primary-btn" id="gcalExportIcsBtn" type="button" ${allSched.length ? '' : 'disabled'}>↓ Export .ics</button>
         </div>
       </div>`;
 
@@ -1733,16 +1744,16 @@
       ? `<div class="gcal-allday">
           <span class="gcal-allday-label">All day</span>
           ${allDayItems.map((e) => `<button class="gcal-allday-chip" style="--cat-color:${catColor(e.type)}" data-action="open-drawer" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''} type="button">
-            <span>${escHtml(e.title)}</span>
+            <span>${state.attended.has(e.key) ? '✓ ' : ''}${escHtml(e.title)}</span>
           </button>`).join('')}
         </div>`
       : '';
 
     let calendarHtml = '';
-    if (!dayGoing.length) {
+    if (!dayItems.length) {
       calendarHtml = `<div class="empty-state" style="padding:32px 18px;">
-        <h3>No confirmed "♥ Going" sessions on ${escHtml(dayObj ? dayObj.label : activeDay)}</h3>
-        <p>Tap the <strong>♡</strong> heart on any session or paper you're 100% going to — it will snap into this vertical day calendar with rooms, times, and a live NOW line.</p>
+        <h3>Nothing on your schedule for ${escHtml(dayObj ? dayObj.label : activeDay)}</h3>
+        <p>Tap <strong>♡</strong> on sessions you're 100% going to (or <strong>✓</strong> on ones you've attended) — they'll appear here on your vertical day calendar with rooms, times, and a live NOW line.</p>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
           <button class="primary-btn" id="gcalGoTimelineBtn" type="button">Open Timeline</button>
           <button class="secondary-btn" id="gcalGoPlanBtn" type="button">Pick from My Plan</button>
@@ -1778,7 +1789,7 @@
           ? '<span class="live-badge" style="padding:0 5px;font-size:9.5px;">● LIVE</span>'
           : (isRecentEnd
             ? `<span class="recent-ended-badge" style="padding:0 5px;font-size:9.5px;">${endedAgo === 0 ? 'Just ended' : `-${endedAgo}m`}</span>`
-            : (isAttended ? '<span class="live-badge" style="padding:0 5px;font-size:9.5px;">✓</span>' : ''));
+            : (isAttended ? `<span class="live-badge" style="padding:0 5px;font-size:9.5px;">${isCompact ? '✓' : '✓ Attended'}</span>` : ''));
 
         if (isCompact) {
           return `<div class="gcal-event is-compact ${isPast ? 'is-past' : ''}" style="top:${topPx.toFixed(1)}px;height:${heightPx.toFixed(1)}px;left:${leftPct.toFixed(2)}%;width:calc(${widthPct.toFixed(2)}% - 4px);--cat-color:${catColor(ev.type)}" data-action="open-drawer" data-sid="${escHtml(ev.session.id)}" ${ev.pres ? `data-pid="${escHtml(ev.pres.id)}"` : ''} title="${escHtml(ev.title)} (${fmtMin(ev.startMin)}–${fmtMin(ev.endMin)}${shortRoom ? ` · ${shortRoom}` : ''})">
@@ -1792,7 +1803,7 @@
         return `<div class="gcal-event ${isPast ? 'is-past' : ''}" style="top:${topPx.toFixed(1)}px;height:${heightPx.toFixed(1)}px;left:${leftPct.toFixed(2)}%;width:calc(${widthPct.toFixed(2)}% - 4px);--cat-color:${catColor(ev.type)}" data-action="open-drawer" data-sid="${escHtml(ev.session.id)}" ${ev.pres ? `data-pid="${escHtml(ev.pres.id)}"` : ''} title="${escHtml(ev.title)} (${fmtMin(ev.startMin)}–${fmtMin(ev.endMin)})">
           <div class="gcal-event-top">
             <span>${fmtMin(ev.startMin)}–${fmtMin(ev.endMin)}${ev.kind === 'paper' ? ' · Paper' : ''}</span>
-            <span style="display:inline-flex;align-items:center;gap:4px;">${colCount > 1 ? '<span style="color:var(--conflict);" title="Overlaps with another Going item">⚠</span>' : ''}${statusTag}</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;">${colCount > 1 ? '<span style="color:var(--conflict);" title="Overlaps with another scheduled item">⚠</span>' : ''}${statusTag}</span>
           </div>
           <div class="gcal-event-title" ${isMedium ? 'style="-webkit-line-clamp:1;"' : ''}>${escHtml(ev.title)}</div>
           ${shortRoom || floorTag ? `<div class="gcal-event-meta">${floorTag ? `<span class="floor-pill" style="font-size:9.5px;padding:0 4px;">${escHtml(floorTag)}</span>` : ''}<span>${escHtml(shortRoom)}</span></div>` : ''}
@@ -1809,8 +1820,8 @@
       </div>`;
     }
 
-    // Quick lock-in picker from today's Starred items (expanded automatically when day has 0 Going items!)
-    const showPickerList = !dayGoing.length || state.gcalShowPicker;
+    // Quick lock-in picker from today's Starred items (expanded automatically when day has 0 scheduled items!)
+    const showPickerList = !dayItems.length || state.gcalShowPicker;
     const pickerHtml = dayStarred.length
       ? `<div class="gcal-picker">
           <div class="gcal-picker-head" id="gcalPickerToggle">
@@ -1820,12 +1831,13 @@
           ${showPickerList ? `<div class="gcal-picker-list">
             ${dayStarred.map((e) => {
               const isG = state.going.has(e.key);
+              const isA = state.attended.has(e.key);
               const floorTag = shortFloor(e.floor);
               const shortRoom = (e.room || '').replace(/,\s*Level\s*\d+M?/i, '');
               return `<div class="gcal-picker-row ${isG ? 'is-going' : ''}">
                 <button class="going-btn ${isG ? 'going' : ''}" data-action="toggle-going" data-key="${escHtml(e.key)}" type="button" title="${isG ? 'Remove from My Schedule' : 'Add to My Schedule'}">${isG ? '♥' : '♡'}</button>
                 <div style="flex:1;min-width:0;cursor:pointer;" data-action="open-drawer" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''}>
-                  <div style="font-family:var(--font-mono);font-size:11px;color:var(--ink-3);">${fmtMin(e.startMin)}–${fmtMin(e.endMin)} · ${escHtml(e.type)}${shortRoom ? ` · ${floorTag ? `${floorTag} ` : ''}${escHtml(shortRoom)}` : ''}</div>
+                  <div style="font-family:var(--font-mono);font-size:11px;color:var(--ink-3);">${fmtMin(e.startMin)}–${fmtMin(e.endMin)} · ${escHtml(e.type)}${shortRoom ? ` · ${floorTag ? `${floorTag} ` : ''}${escHtml(shortRoom)}` : ''}${isA ? ' · <span style="color:var(--live);font-weight:700;">✓ Attended</span>' : ''}</div>
                   <div style="font-size:13px;font-weight:700;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(e.title)}</div>
                 </div>
               </div>`;
@@ -1837,7 +1849,7 @@
     els.mainContent.innerHTML = toolbarHtml + allDayHtml + calendarHtml + pickerHtml;
 
     const expBtn = $('gcalExportIcsBtn');
-    if (expBtn) expBtn.addEventListener('click', () => exportIcs(allGoing, 'sa2026-my-going-schedule.ics'));
+    if (expBtn) expBtn.addEventListener('click', () => exportIcs(allSched, 'sa2026-my-schedule-calendar.ics'));
     const goTl = $('gcalGoTimelineBtn');
     if (goTl) goTl.addEventListener('click', () => setView('timeline'));
     const goPl = $('gcalGoPlanBtn');
@@ -2589,9 +2601,9 @@
 
     if (state.view === 'schedule') {
       renderMyScheduleCalendarView();
-      const allGoing = getGoingEntries();
-      const dayGoing = allGoing.filter((e) => e.date === state.day);
-      els.resultSummary.innerHTML = `My Schedule: <strong>${dayGoing.length}</strong> confirmed on this day · <strong>${allGoing.length}</strong> total ♥`;
+      const allSched = getMyScheduleEntries();
+      const daySched = allSched.filter((e) => e.date === state.day);
+      els.resultSummary.innerHTML = `My Schedule: <strong>${daySched.length}</strong> on this day · <strong>${allSched.length}</strong> total (♥ Going &amp; ✓ Attended)`;
       return;
     }
 
