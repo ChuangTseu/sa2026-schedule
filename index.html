@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.12" />
+  <link rel="stylesheet" href="./styles.css?v=1.13" />
 </head>
 <body>
   <header class="topbar">
@@ -27,13 +27,13 @@
             <span>·</span>
             <span class="myt-clock" id="mytClock">--:--</span>
             <span>·</span>
-            <span id="appVersion" title="Tap to check for updates" style="cursor:pointer;text-decoration:underline dotted;">v1.12</span>
+            <span id="appVersion" title="Tap to check for updates" style="cursor:pointer;text-decoration:underline dotted;">v1.13</span>
           </div>
         </div>
       </div>
 
       <div class="topbar-actions">
-        <button id="myScheduleTopBtn" class="icon-btn my-btn" type="button" title="View My Schedule">
+        <button id="myScheduleTopBtn" class="icon-btn my-btn" type="button" title="View My Plan">
           <span aria-hidden="true">★</span>
           <span class="btn-label-hide-sm">My Plan</span>
           <span class="my-count" id="myCountBadge">0</span>
@@ -63,6 +63,10 @@
         <button class="view-tab" data-view="my" role="tab" aria-selected="false" id="tabMy" type="button">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
           My Plan
+        </button>
+        <button class="view-tab" data-view="schedule" role="tab" aria-selected="false" id="tabSchedule" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+          My Schedule
         </button>
       </div>
     </div>
@@ -171,6 +175,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./app.js?v=1.12"></script>
+  <script src="./app.js?v=1.13"></script>
 </body>
 </html>

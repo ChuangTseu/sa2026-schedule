@@ -6,10 +6,11 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.12';
+  const APP_VERSION = 'v1.13';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
+  const GOING_KEY = 'sa2026_going_v1';
   const SKIPPED_KEY = 'sa2026_skipped_v1';
   const HIDDEN_KEY = 'sa2026_hidden_v1';
   const HIDE_SKIPPED_KEY = 'sa2026_hide_skipped_v1';
@@ -62,16 +63,18 @@
     saved: new Set(), // "s:<sessRecId>" or "p:<sessRecId>::<presId>"
     synced: new Set(), // keys imported from Linklings .ics or manually marked synced
     attended: new Set(), // keys marked as attended ("s:..." or "p:...")
+    going: new Set(), // keys hearted as 100% "Going" (shown on vertical My Schedule calendar)
     skipped: new Set(), // starred keys marked as "Won't Go" (excluded from conflicts & upcoming)
     hidden: new Set(), // session IDs hidden from Agenda & Timeline
     showHiddenOnly: false,
     includeHidden: false, // show hidden sessions inline (dimmed/dashed) in Agenda & Timeline
     hideSkipped: false,
     typeOrder: [], // custom user order for Timeline Program Type rows
-    myFilter: 'all', // 'all' | 'upcoming' | 'attended' | 'skipped' | 'unsynced' | 'synced'
+    gcalShowPicker: false, // expand starred quick-picker below My Schedule calendar
+    myFilter: 'all', // 'all' | 'going' | 'upcoming' | 'attended' | 'skipped' | 'unsynced' | 'synced'
     expandedCards: new Set(),
     day: '2026-12-01',
-    view: 'list', // 'list' | 'timeline' | 'my'
+    view: 'list', // 'list' | 'timeline' | 'my' | 'schedule'
     query: '',
     quick: '', // '', 'now', 'papers', ...
     starredOnly: false,
@@ -215,6 +218,11 @@
         const arrA = JSON.parse(rawAtt);
         if (Array.isArray(arrA)) arrA.forEach((k) => state.attended.add(k));
       }
+      const rawGo = localStorage.getItem(GOING_KEY);
+      if (rawGo) {
+        const arrG = JSON.parse(rawGo);
+        if (Array.isArray(arrG)) arrG.forEach((k) => state.going.add(k));
+      }
       const rawSkip = localStorage.getItem(SKIPPED_KEY);
       if (rawSkip) {
         const arrSk = JSON.parse(rawSkip);
@@ -267,6 +275,7 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify([...state.saved]));
       localStorage.setItem(SYNCED_KEY, JSON.stringify([...state.synced]));
       localStorage.setItem(ATTENDED_KEY, JSON.stringify([...state.attended]));
+      localStorage.setItem(GOING_KEY, JSON.stringify([...state.going]));
       localStorage.setItem(SKIPPED_KEY, JSON.stringify([...state.skipped]));
       localStorage.setItem(HIDDEN_KEY, JSON.stringify([...state.hidden]));
       localStorage.setItem(HIDE_SKIPPED_KEY, state.hideSkipped ? '1' : '0');
@@ -318,6 +327,23 @@
     updateSavedIndicators();
   }
 
+  function toggleGoing(key) {
+    if (state.going.has(key)) {
+      state.going.delete(key);
+      persistSaved();
+      updateSavedIndicators();
+      showToast('Removed from My Schedule');
+      return false;
+    }
+    state.going.add(key);
+    state.saved.add(key);
+    state.skipped.delete(key);
+    persistSaved();
+    updateSavedIndicators();
+    showToast('Added to My Schedule ♥');
+    return true;
+  }
+
   function toggleAttended(key) {
     if (state.attended.has(key)) {
       state.attended.delete(key);
@@ -344,6 +370,7 @@
     }
     state.skipped.add(key);
     state.attended.delete(key);
+    state.going.delete(key);
     persistSaved();
     updateSavedIndicators();
     showToast("Marked Won't Go (kept starred to read later)");
@@ -355,6 +382,15 @@
     let childCount = 0;
     for (const p of sess.presentations) {
       if (state.saved.has(`p:${sess.id}::${p.id}`)) childCount++;
+    }
+    return { whole, childCount, any: whole || childCount > 0 };
+  }
+
+  function getSessionGoingState(sess) {
+    const whole = state.going.has(`s:${sess.id}`);
+    let childCount = 0;
+    for (const p of sess.presentations) {
+      if (state.going.has(`p:${sess.id}::${p.id}`)) childCount++;
     }
     return { whole, childCount, any: whole || childCount > 0 };
   }
@@ -424,6 +460,10 @@
 
   function getMyPlanEntries() {
     return buildEntriesFromKeys(state.saved);
+  }
+
+  function getGoingEntries() {
+    return buildEntriesFromKeys(state.going);
   }
 
   function getAttendedEntries() {
@@ -650,11 +690,17 @@
   function renderDayStrip() {
     const now = getMytNow();
     const counts = new Map();
-    for (const s of state.data.sessions) {
-      if (state.hidden.has(s.id) && !state.includeHidden) continue;
-      if (state.hideSkipped && state.skipped.has(`s:${s.id}`)) continue;
-      if (state.hideAllDay && s._isAllDay && !state.query.trim()) continue;
-      counts.set(s.date, (counts.get(s.date) || 0) + 1);
+    if (state.view === 'schedule') {
+      for (const e of getGoingEntries()) {
+        counts.set(e.date, (counts.get(e.date) || 0) + 1);
+      }
+    } else {
+      for (const s of state.data.sessions) {
+        if (state.hidden.has(s.id) && !state.includeHidden) continue;
+        if (state.hideSkipped && state.skipped.has(`s:${s.id}`)) continue;
+        if (state.hideAllDay && s._isAllDay && !state.query.trim()) continue;
+        counts.set(s.date, (counts.get(s.date) || 0) + 1);
+      }
     }
 
     const pills = state.data.meta.days.map((d) => {
@@ -664,15 +710,17 @@
       return `<button class="day-pill ${active}" data-day="${d.date}" role="tab" aria-selected="${state.day === d.date}" type="button">
         ${isToday ? '<span class="today-tag" title="Today in KL"></span>' : ''}
         <span>${escHtml(d.label)}</span>
-        <span class="day-cnt">${cnt}</span>
+        <span class="day-cnt">${state.view === 'schedule' && cnt > 0 ? `♥${cnt}` : cnt}</span>
       </button>`;
     });
 
-    const totalCnt = [...counts.values()].reduce((a, b) => a + b, 0);
-    pills.push(`<button class="day-pill ${state.day === 'all' ? 'active' : ''}" data-day="all" role="tab" aria-selected="${state.day === 'all'}" type="button">
-      <span>All Days</span>
-      <span class="day-cnt">${totalCnt}</span>
-    </button>`);
+    if (state.view !== 'schedule') {
+      const totalCnt = [...counts.values()].reduce((a, b) => a + b, 0);
+      pills.push(`<button class="day-pill ${state.day === 'all' ? 'active' : ''}" data-day="all" role="tab" aria-selected="${state.day === 'all'}" type="button">
+        <span>All Days</span>
+        <span class="day-cnt">${totalCnt}</span>
+      </button>`);
+    }
 
     els.dayStrip.innerHTML = pills.join('');
   }
@@ -762,6 +810,7 @@
 
   function renderSessionCard(s, tokens, now, conflictsByKey) {
     const saveState = getSessionSaveState(s);
+    const goingState = getSessionGoingState(s);
     const attendState = getSessionAttendState(s);
     const isHidden = state.hidden.has(s.id);
     const conflictList = conflictsByKey.get(`s:${s.id}`) || [];
@@ -779,7 +828,7 @@
       ? s.presentations.filter((p) => tokens.every((t) => p._search.includes(t)))
       : [];
     const starredChildPapers = hasPapers
-      ? s.presentations.filter((p) => state.saved.has(`p:${s.id}::${p.id}`) && !(state.hideSkipped && state.skipped.has(`p:${s.id}::${p.id}`)))
+      ? s.presentations.filter((p) => (state.saved.has(`p:${s.id}::${p.id}`) || state.going.has(`p:${s.id}::${p.id}`)) && !(state.hideSkipped && state.skipped.has(`p:${s.id}::${p.id}`)))
       : [];
     const showInlinePapers = hasPapers && (state.expandedCards.has(s.id) || matchingPapers.length > 0 || starredChildPapers.length > 0);
     const papersToShow = state.expandedCards.has(s.id)
@@ -813,6 +862,7 @@
         <div class="card-meta-badges">
           <span class="type-badge">${escHtml(s.type)}</span>
           ${isHiddenInline ? '<span class="hidden-pill">Hidden</span>' : ''}
+          ${goingState.whole ? '<span class="going-badge">♥ Going</span>' : (goingState.childCount > 0 ? `<span class="going-badge">♥ ${goingState.childCount} Going</span>` : '')}
           ${s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : ''}
           ${isSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
           ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : (attendState.childCount > 0 ? `<span class="live-badge">✓ ${attendState.childCount} Attended</span>` : '')}
@@ -821,6 +871,7 @@
         </div>
         <div class="card-actions">
           ${saveState.whole || isSkipped ? `<button class="skip-btn ${isSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="s:${escHtml(s.id)}" type="button" title="${isSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred to read later)'}" aria-label="Won't go">✕</button>` : ''}
+          <button class="going-btn ${goingState.whole ? 'going' : ''}" data-action="toggle-going" data-key="s:${escHtml(s.id)}" type="button" title="${goingState.whole ? 'Remove from My Schedule (Going)' : 'Definitely going — add to My Schedule'}" aria-label="Going">${goingState.whole ? '♥' : '♡'}</button>
           <button class="attend-btn ${attendState.whole ? 'attended' : ''}" data-action="toggle-attended" data-key="s:${escHtml(s.id)}" type="button" title="${attendState.whole ? 'Unmark as attended' : 'Mark session as attended'}" aria-label="Mark attended">✓</button>
           <button class="star-btn ${starClass}" data-action="star-session" data-sid="${escHtml(s.id)}" type="button" title="${escHtml(starTitle)}" aria-label="${escHtml(starTitle)}">${starSymbol}</button>
         </div>
@@ -841,6 +892,7 @@
         ${papersToShow.map((p) => {
           const pKey = `p:${s.id}::${p.id}`;
           const pStarred = state.saved.has(pKey);
+          const pGoing = state.going.has(pKey);
           const pAttended = state.attended.has(pKey);
           const pSkipped = state.skipped.has(pKey);
           const pAuthors = (p.presenters || []).slice(0, 4).map((x) => x.name).join(', ') + ((p.presenters || []).length > 4 ? ' et al.' : '');
@@ -848,9 +900,10 @@
           const isMatch = tokens.length > 0 && tokens.every((t) => p._search.includes(t));
           return `<div class="mini-paper ${isMatch ? 'is-match' : ''}" ${pSkipped ? 'style="opacity:0.58;border-style:dashed;"' : ''}>
             <div class="paper-card-bar">
-              <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)}${pSkipped ? ' · ✕ Won\'t Go' : ''}</div>
+              <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)}${pGoing ? ' · <span style="color:var(--going)">♥ Going</span>' : ''}${pSkipped ? ' · ✕ Won\'t Go' : ''}</div>
               <div class="card-actions">
                 ${pStarred || pSkipped ? `<button class="mini-skip-btn ${pSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="${escHtml(pKey)}" type="button" title="${pSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred)'}">✕</button>` : ''}
+                <button class="mini-going-btn ${pGoing ? 'going' : ''}" data-action="toggle-going" data-key="${escHtml(pKey)}" type="button" title="${pGoing ? 'Remove from My Schedule' : 'Definitely going — add to My Schedule'}">${pGoing ? '♥' : '♡'}</button>
                 <button class="mini-attend-btn ${pAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(pKey)}" type="button" title="${pAttended ? 'Unmark attended' : 'Mark paper attended'}">✓</button>
                 <button class="mini-star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this individual paper">${pStarred ? '★' : '☆'}</button>
               </div>
@@ -1225,12 +1278,13 @@
           const width = Math.max(44, ((s.endMin - s.startMin) / 60) * pxPerHour - 3);
           const top = 6 + rIdx * rowH;
           const saveState = getSessionSaveState(s);
+          const goingState = getSessionGoingState(s);
           const attendState = getSessionAttendState(s);
           const sessSkipped = state.skipped.has(`s:${s.id}`);
           const sessHidden = state.hidden.has(s.id);
           const hasSub = s.presentations && s.presentations.length > 0;
           const pCnt = hasSub ? ` · ${s.presentations.length} talks` : '';
-          const prefix = `${sessHidden ? '⊘ ' : ''}${sessSkipped ? '✕ ' : ''}${attendState.any ? '✓ ' : ''}${saveState.any ? '<span class="tl-star-pip">★</span>' : ''}`;
+          const prefix = `${sessHidden ? '⊘ ' : ''}${sessSkipped ? '✕ ' : ''}${attendState.any ? '✓ ' : ''}${goingState.any ? '<span class="tl-going-pip">♥</span>' : ''}${saveState.any ? '<span class="tl-star-pip">★</span>' : ''}`;
 
           let subHtml = '';
           if (hasSub) {
@@ -1252,13 +1306,14 @@
               }
               const pKey = `p:${s.id}::${p.id}`;
               const pStarred = state.saved.has(pKey);
+              const pGoing = state.going.has(pKey);
               const pAttended = state.attended.has(pKey);
               const pSkipped = state.skipped.has(pKey);
               const segCls = pSkipped
                 ? 'is-skipped'
-                : `${pStarred ? 'is-starred' : ''} ${pAttended ? 'is-attended' : ''}`.trim();
-              const segPrefix = `${pSkipped ? '✕' : (pAttended ? '✓' : '')}${pStarred && !pSkipped ? '<span class="tl-sub-star">★</span>' : ''}#${p.num}`;
-              const tip = `#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} · ${p.title}${pSkipped ? " (Won't Go)" : ''}`;
+                : `${pStarred || pGoing ? 'is-starred' : ''} ${pAttended ? 'is-attended' : ''}`.trim();
+              const segPrefix = `${pSkipped ? '✕' : (pAttended ? '✓' : '')}${pGoing && !pSkipped ? '<span class="tl-going-pip">♥</span>' : ''}${pStarred && !pSkipped && !pGoing ? '<span class="tl-sub-star">★</span>' : ''}#${p.num}`;
+              const tip = `#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} · ${p.title}${pGoing ? ' (♥ Going)' : ''}${pSkipped ? " (Won't Go)" : ''}`;
               return `<div class="tl-subtalk ${segCls}" style="left:${lPct.toFixed(2)}%;width:calc(${wPct.toFixed(2)}% - 2px);" data-action="open-drawer" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" title="${escHtml(tip)}">
                 <span>${segPrefix}</span>${showTitles ? `<span class="tl-subtalk-label">${escHtml(p.title)}</span>` : ''}
               </div>`;
@@ -1266,7 +1321,7 @@
             subHtml = `<div class="tl-subtrack">${segs}</div>`;
           }
 
-          blocks.push(`<div class="tl-block ${hasSub ? 'has-subtalks' : ''} ${saveState.any && !sessSkipped && !sessHidden ? 'is-starred' : ''} ${sessSkipped ? 'is-skipped' : ''} ${sessHidden ? 'is-hidden-inline' : ''}" style="left:${left}px;width:${width}px;top:${top}px;--cat-color:${catColor(s.type)}" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="${escHtml(s.title)} (${fmtMin(s.startMin)}–${fmtMin(s.endMin)})${sessHidden ? ' · Hidden' : ''}">
+          blocks.push(`<div class="tl-block ${hasSub ? 'has-subtalks' : ''} ${saveState.any && !sessSkipped && !sessHidden ? 'is-starred' : ''} ${goingState.any && !sessSkipped && !sessHidden ? 'is-going' : ''} ${sessSkipped ? 'is-skipped' : ''} ${sessHidden ? 'is-hidden-inline' : ''}" style="left:${left}px;width:${width}px;top:${top}px;--cat-color:${catColor(s.type)}" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="${escHtml(s.title)} (${fmtMin(s.startMin)}–${fmtMin(s.endMin)})${goingState.any ? ' · ♥ Going' : ''}${sessHidden ? ' · Hidden' : ''}">
             <div>
               <div class="tl-block-title">${prefix}${escHtml(s.title)}</div>
               <div class="tl-block-sub">${fmtMin(s.startMin)}–${fmtMin(s.endMin)} · ${escHtml(s.type)}${pCnt}</div>
@@ -1369,14 +1424,18 @@
     const now = getMytNow();
     const isUpcoming = (e) => !state.skipped.has(e.key) && (e.date > now.date || (e.date === now.date && (e.endMin + NOW_GRACE_MIN) >= now.minutes));
     const entries = getMyPlanEntries();
+    const goingEntries = getGoingEntries();
     const attendedEntries = getAttendedEntries();
+    const goingTotal = goingEntries.length;
     const upcomingTotal = entries.filter(isUpcoming).length;
     const skippedTotal = entries.filter((e) => state.skipped.has(e.key)).length;
     const unsyncedTotal = entries.filter((e) => !state.synced.has(e.key)).length;
     const syncedTotal = entries.length - unsyncedTotal;
     const attendedTotal = attendedEntries.length;
 
-    const baseEntries = state.myFilter === 'attended' ? attendedEntries : entries;
+    const baseEntries = state.myFilter === 'attended'
+      ? attendedEntries
+      : (state.myFilter === 'going' ? goingEntries : entries);
     const dayFiltered = state.day === 'all' ? baseEntries : baseEntries.filter((e) => e.date === state.day);
     const filtered = dayFiltered.filter((e) => {
       if (state.myFilter === 'upcoming') return isUpcoming(e);
@@ -1392,7 +1451,7 @@
       <div class="my-toolbar">
         <div class="my-toolbar-info">
           <h2>My SIGGRAPH Asia Plan</h2>
-          <p><strong>${entries.length}</strong> saved · <strong>${upcomingTotal}</strong> upcoming · <strong>${attendedTotal}</strong> attended${skippedTotal ? ` · <strong>${skippedTotal}</strong> won't go` : ''}.</p>
+          <p><strong>${entries.length}</strong> saved · <strong>${goingTotal}</strong> going ♥ · <strong>${upcomingTotal}</strong> upcoming · <strong>${attendedTotal}</strong> attended${skippedTotal ? ` · <strong>${skippedTotal}</strong> won't go` : ''}.</p>
         </div>
         <div class="my-actions">
           <button class="primary-btn" id="exportIcsBtn" type="button" ${entries.length ? '' : 'disabled'}>↓ Export .ics</button>
@@ -1403,8 +1462,9 @@
           ${entries.length ? '<button class="text-btn" id="clearPlanBtn" type="button">Clear All</button>' : ''}
         </div>
       </div>
-      ${(entries.length || attendedTotal) ? `<div class="quick-chips" style="margin-bottom:14px;">
+      ${(entries.length || attendedTotal || goingTotal) ? `<div class="quick-chips" style="margin-bottom:14px;">
         <button class="qchip live-chip ${state.myFilter === 'upcoming' ? 'active' : ''}" data-my-filter="upcoming" type="button"><span class="live-dot"></span>Upcoming (${upcomingTotal})</button>
+        <button class="qchip ${state.myFilter === 'going' ? 'active' : ''}" data-my-filter="going" type="button">♥ Going (${goingTotal})</button>
         <button class="qchip ${state.myFilter === 'all' ? 'active' : ''}" data-my-filter="all" type="button">All Saved (${entries.length})</button>
         <button class="qchip live-chip ${state.myFilter === 'attended' ? 'active' : ''}" data-my-filter="attended" type="button">✓ Attended (${attendedTotal})</button>
         <button class="qchip ${state.myFilter === 'skipped' ? 'active' : ''}" data-my-filter="skipped" type="button">✕ Won't Go (${skippedTotal})</button>
@@ -1414,14 +1474,14 @@
       </div>` : ''}`;
 
     const conflictBanner = state.myFilter !== 'attended' && state.myFilter !== 'skipped' && conflictsByKey.size > 0
-      ? `<div class="conflict-banner"><span aria-hidden="true">⚠</span><span>You have <strong>${conflictsByKey.size}</strong> overlapping planned items — tap <strong>✕</strong> on any you won't attend to resolve conflicts while keeping them starred to read later.</span></div>`
+      ? `<div class="conflict-banner"><span aria-hidden="true">⚠</span><span>You have <strong>${conflictsByKey.size}</strong> overlapping planned items — tap <strong>♥</strong> on the ones you're 100% going to (they'll appear on your <strong>My Schedule</strong> calendar), or <strong>✕</strong> on any you'll skip.</span></div>`
       : '';
 
     let bodyHtml = '';
-    if (!entries.length && !attendedTotal) {
+    if (!entries.length && !attendedTotal && !goingTotal) {
       bodyHtml = `<div class="empty-state">
         <h3>Your plan is empty</h3>
-        <p>Tap the <strong>☆</strong> icon on any session or individual paper to build your personal agenda — or export your <code>.ics</code> from Linklings and import it right here!</p>
+        <p>Tap <strong>☆</strong> to bookmark interesting sessions, or <strong>♡</strong> on the ones you're 100% going to — or import your Linklings <code>.ics</code> right here!</p>
         <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
           <button class="primary-btn" id="emptyImportBtn" type="button">↑ Import Linklings .ics</button>
           <a class="secondary-btn" href="https://sa2026.conference-schedule.org/my-schedule/" target="_blank" rel="noopener" style="text-decoration:none;">Open Linklings My Schedule ↗</a>
@@ -1430,16 +1490,18 @@
       </div>`;
     } else if (!filtered.length) {
       bodyHtml = `<div class="empty-state">
-        <h3>${state.myFilter === 'upcoming' ? 'Nothing left ahead on this day' : (state.myFilter === 'skipped' ? 'No "Won\'t Go" items yet' : (state.myFilter === 'attended' ? 'No attended sessions yet' : (state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day')))}</h3>
-        <p>${state.myFilter === 'upcoming'
-          ? (upcomingTotal === 0 ? 'All your planned sessions have finished.' : `You have ${upcomingTotal} upcoming starred item${upcomingTotal === 1 ? '' : 's'} across the conference.`)
-          : (state.myFilter === 'skipped'
-            ? (skippedTotal === 0 ? 'Tap <strong>✕</strong> on any starred talk you can\'t attend to clear its conflict while keeping it bookmarked here to read or watch later.' : `You have ${skippedTotal} skipped item${skippedTotal === 1 ? '' : 's'} on other days.`)
-            : (state.myFilter === 'attended'
-              ? (attendedTotal === 0 ? 'Tap the <strong>✓</strong> button on any session or paper you go to and it will appear here (plus unlock 1-tap Markdown trip recap export!).' : `You have ${attendedTotal} attended item${attendedTotal === 1 ? '' : 's'} on other days.`)
-              : (state.myFilter === 'unsynced'
-                ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
-                : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`)))}</p>
+        <h3>${state.myFilter === 'going' ? 'No "♥ Going" items on this day yet' : (state.myFilter === 'upcoming' ? 'Nothing left ahead on this day' : (state.myFilter === 'skipped' ? 'No "Won\'t Go" items yet' : (state.myFilter === 'attended' ? 'No attended sessions yet' : (state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day'))))}</h3>
+        <p>${state.myFilter === 'going'
+          ? (goingTotal === 0 ? 'Tap the <strong>♡</strong> heart on any session or paper you\'re 100% going to — it will populate your vertical Google Calendar view in <strong>My Schedule</strong>.' : `You have ${goingTotal} confirmed ♥ Going item${goingTotal === 1 ? '' : 's'} on other days.`)
+          : (state.myFilter === 'upcoming'
+            ? (upcomingTotal === 0 ? 'All your planned sessions have finished.' : `You have ${upcomingTotal} upcoming starred item${upcomingTotal === 1 ? '' : 's'} across the conference.`)
+            : (state.myFilter === 'skipped'
+              ? (skippedTotal === 0 ? 'Tap <strong>✕</strong> on any starred talk you can\'t attend to clear its conflict while keeping it bookmarked here to read or watch later.' : `You have ${skippedTotal} skipped item${skippedTotal === 1 ? '' : 's'} on other days.`)
+              : (state.myFilter === 'attended'
+                ? (attendedTotal === 0 ? 'Tap the <strong>✓</strong> button on any session or paper you go to and it will appear here (plus unlock 1-tap Markdown trip recap export!).' : `You have ${attendedTotal} attended item${attendedTotal === 1 ? '' : 's'} on other days.`)
+                : (state.myFilter === 'unsynced'
+                  ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
+                  : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`))))}</p>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
           ${state.day !== 'all' ? '<button class="secondary-btn" id="showAllMyDaysBtn" type="button">Show All Days</button>' : ''}
           ${state.myFilter !== 'all' ? '<button class="secondary-btn" id="showAllMyFilterBtn" type="button">Show All Saved</button>' : ''}
@@ -1465,6 +1527,7 @@
               const conflicts = conflictsByKey.get(e.key) || [];
               const hasConf = conflicts.length > 0 && state.myFilter !== 'attended' && state.myFilter !== 'skipped';
               const isStarred = state.saved.has(e.key);
+              const isGoing = state.going.has(e.key);
               const isSynced = state.synced.has(e.key);
               const isAttended = state.attended.has(e.key);
               const isSkipped = state.skipped.has(e.key);
@@ -1489,6 +1552,7 @@
                 <div class="card-top">
                   <div class="card-meta-badges">
                     <span class="type-badge">${escHtml(e.type)}</span>
+                    ${isGoing ? '<span class="going-badge">♥ Going</span>' : ''}
                     ${e.kind === 'paper' ? '<span class="key-badge">Paper Pick</span>' : ''}
                     ${isSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
                     ${myTimeBadge}
@@ -1500,6 +1564,7 @@
                   </div>
                   <div class="card-actions">
                     <button class="skip-btn ${isSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="${escHtml(e.key)}" type="button" title="${isSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred to read later)'}">✕</button>
+                    <button class="going-btn ${isGoing ? 'going' : ''}" data-action="toggle-going" data-key="${escHtml(e.key)}" type="button" title="${isGoing ? 'Remove from My Schedule (Going)' : 'Definitely going — add to My Schedule'}">${isGoing ? '♥' : '♡'}</button>
                     <button class="attend-btn ${isAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(e.key)}" type="button" title="${isAttended ? 'Unmark attended' : 'Mark as attended'}">✓</button>
                     <button class="star-btn ${isStarred ? 'starred' : ''}" data-action="${e.kind === 'paper' ? 'star-paper' : 'star-session'}" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''} type="button" title="${isStarred ? 'Remove from My Plan' : 'Add to My Plan'}">${isStarred ? '★' : '☆'}</button>
                   </div>
@@ -1571,6 +1636,236 @@
           showToast('Cleared My Plan');
         }
       });
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Rendering: Vertical Google Calendar Day View ("My Schedule" — ♥ Going)
+     ------------------------------------------------------------------------ */
+
+  function layoutGcalEvents(events) {
+    const sorted = [...events].sort((a, b) => (a.startMin - b.startMin) || ((b.endMin - b.startMin) - (a.endMin - a.startMin)));
+    const clusters = [];
+    let cur = [];
+    let clusterEnd = -1;
+    for (const ev of sorted) {
+      if (!cur.length || ev.startMin < clusterEnd) {
+        cur.push(ev);
+        clusterEnd = Math.max(clusterEnd, ev.endMin);
+      } else {
+        clusters.push(cur);
+        cur = [ev];
+        clusterEnd = ev.endMin;
+      }
+    }
+    if (cur.length) clusters.push(cur);
+
+    const laidOut = [];
+    for (const cluster of clusters) {
+      const colEnds = [];
+      const placed = cluster.map((ev) => {
+        let colIdx = colEnds.findIndex((endM) => endM <= ev.startMin);
+        if (colIdx === -1) {
+          colIdx = colEnds.length;
+          colEnds.push(ev.endMin);
+        } else {
+          colEnds[colIdx] = ev.endMin;
+        }
+        return { ev, colIdx };
+      });
+      const colCount = Math.max(1, colEnds.length);
+      for (const p of placed) {
+        laidOut.push({ ...p, colCount });
+      }
+    }
+    return laidOut;
+  }
+
+  function renderMyScheduleCalendarView() {
+    const now = getMytNow();
+    const validDays = state.data.meta.days.map((d) => d.date);
+    const allGoing = getGoingEntries();
+
+    // Vertical Google Calendar view always focuses on a single day
+    let activeDay = state.day;
+    if (!validDays.includes(activeDay)) {
+      activeDay = validDays.includes(now.date) ? now.date : (allGoing[0] ? allGoing[0].date : '2026-12-01');
+      state.day = activeDay;
+      renderDayStrip();
+    }
+
+    const prevShell = $('gcalShell');
+    const prevScrollTop = prevShell && prevShell.dataset.day === activeDay ? prevShell.scrollTop : null;
+
+    const dayObj = state.data.meta.days.find((d) => d.date === activeDay);
+    const dayGoing = allGoing.filter((e) => e.date === activeDay);
+    const allDayItems = dayGoing.filter((e) => (e.endMin - e.startMin) > 240);
+    const timedItems = dayGoing.filter((e) => (e.endMin - e.startMin) <= 240);
+
+    // Starred (non-skipped) items on this day for the quick lock-in picker
+    const dayStarred = getMyPlanEntries().filter((e) => e.date === activeDay && !state.skipped.has(e.key));
+
+    const PX_PER_HOUR = 84;
+    const minTimedStart = timedItems.length ? Math.min(...timedItems.map((e) => e.startMin)) : 9 * 60;
+    const maxTimedEnd = timedItems.length ? Math.max(...timedItems.map((e) => e.endMin)) : 19 * 60;
+    const startHour = Math.max(7, Math.min(8, Math.floor(minTimedStart / 60)));
+    const endHour = Math.min(23, Math.max(20, Math.ceil(maxTimedEnd / 60)));
+    const totalHours = Math.max(8, endHour - startHour);
+    const minStart = startHour * 60;
+    const gridHeight = totalHours * PX_PER_HOUR;
+
+    const showNowLine = activeDay === now.date && now.minutes >= minStart && now.minutes <= endHour * 60;
+    const nowTopPx = ((now.minutes - minStart) / 60) * PX_PER_HOUR;
+
+    const toolbarHtml = `
+      <div class="gcal-toolbar">
+        <div>
+          <h2>♥ ${escHtml(dayObj ? dayObj.full : activeDay)}</h2>
+          <p><strong>${dayGoing.length}</strong> confirmed on this day · <strong>${allGoing.length}</strong> total across conference.</p>
+        </div>
+        <div class="gcal-actions">
+          ${showNowLine ? '<button class="qchip live-chip active" id="gcalJumpNowBtn" type="button">● Jump to NOW</button>' : ''}
+          <button class="primary-btn" id="gcalExportIcsBtn" type="button" ${allGoing.length ? '' : 'disabled'}>↓ Export Going .ics</button>
+        </div>
+      </div>`;
+
+    const allDayHtml = allDayItems.length
+      ? `<div class="gcal-allday">
+          <span class="gcal-allday-label">All day</span>
+          ${allDayItems.map((e) => `<button class="gcal-allday-chip" style="--cat-color:${catColor(e.type)}" data-action="open-drawer" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''} type="button">
+            <span>${escHtml(e.title)}</span>
+          </button>`).join('')}
+        </div>`
+      : '';
+
+    let calendarHtml = '';
+    if (!dayGoing.length) {
+      calendarHtml = `<div class="empty-state" style="padding:32px 18px;">
+        <h3>No confirmed "♥ Going" sessions on ${escHtml(dayObj ? dayObj.label : activeDay)}</h3>
+        <p>Tap the <strong>♡</strong> heart on any session or paper you're 100% going to — it will snap into this vertical day calendar with rooms, times, and a live NOW line.</p>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+          <button class="primary-btn" id="gcalGoTimelineBtn" type="button">Open Timeline</button>
+          <button class="secondary-btn" id="gcalGoPlanBtn" type="button">Pick from My Plan</button>
+        </div>
+      </div>`;
+    } else {
+      const hourRows = [];
+      for (let h = startHour; h < endHour; h++) {
+        hourRows.push(`<div class="gcal-hour-row" style="height:${PX_PER_HOUR}px">
+          <div class="gcal-time-label">${String(h).padStart(2, '0')}:00</div>
+        </div>`);
+      }
+
+      const laidOut = layoutGcalEvents(timedItems);
+      const eventsHtml = laidOut.map(({ ev, colIdx, colCount }) => {
+        const durMin = Math.max(15, ev.endMin - ev.startMin);
+        const topPx = ((ev.startMin - minStart) / 60) * PX_PER_HOUR;
+        const heightPx = Math.max(26, (durMin / 60) * PX_PER_HOUR - 3);
+        const leftPct = (colIdx / colCount) * 100;
+        const widthPct = 100 / colCount;
+        const isCompact = heightPx < 44;
+        const isMedium = heightPx >= 44 && heightPx < 74;
+
+        const isAttended = state.attended.has(ev.key);
+        const isLive = ev.date === now.date && ev.startMin <= now.minutes && ev.endMin > now.minutes;
+        const endedAgo = getEndedMinutesAgo(ev, now);
+        const isRecentEnd = endedAgo >= 0 && endedAgo <= NOW_GRACE_MIN;
+        const isPast = (ev.date < now.date || (ev.date === now.date && ev.endMin <= now.minutes)) && !isRecentEnd;
+        const floorTag = shortFloor(ev.floor);
+        const shortRoom = (ev.room || '').replace(/,\s*Level\s*\d+M?/i, '');
+
+        const statusTag = isLive
+          ? '<span class="live-badge" style="padding:0 5px;font-size:9.5px;">● LIVE</span>'
+          : (isRecentEnd
+            ? `<span class="recent-ended-badge" style="padding:0 5px;font-size:9.5px;">${endedAgo === 0 ? 'Just ended' : `-${endedAgo}m`}</span>`
+            : (isAttended ? '<span class="live-badge" style="padding:0 5px;font-size:9.5px;">✓</span>' : ''));
+
+        if (isCompact) {
+          return `<div class="gcal-event is-compact ${isPast ? 'is-past' : ''}" style="top:${topPx.toFixed(1)}px;height:${heightPx.toFixed(1)}px;left:${leftPct.toFixed(2)}%;width:calc(${widthPct.toFixed(2)}% - 4px);--cat-color:${catColor(ev.type)}" data-action="open-drawer" data-sid="${escHtml(ev.session.id)}" ${ev.pres ? `data-pid="${escHtml(ev.pres.id)}"` : ''} title="${escHtml(ev.title)} (${fmtMin(ev.startMin)}–${fmtMin(ev.endMin)}${shortRoom ? ` · ${shortRoom}` : ''})">
+            <span class="gcal-event-time">${fmtMin(ev.startMin)}</span>
+            <span class="gcal-event-title">${escHtml(ev.title)}</span>
+            ${floorTag ? `<span class="floor-pill" style="font-size:9.5px;padding:0 4px;">${escHtml(floorTag)}</span>` : ''}
+            ${statusTag}
+          </div>`;
+        }
+
+        return `<div class="gcal-event ${isPast ? 'is-past' : ''}" style="top:${topPx.toFixed(1)}px;height:${heightPx.toFixed(1)}px;left:${leftPct.toFixed(2)}%;width:calc(${widthPct.toFixed(2)}% - 4px);--cat-color:${catColor(ev.type)}" data-action="open-drawer" data-sid="${escHtml(ev.session.id)}" ${ev.pres ? `data-pid="${escHtml(ev.pres.id)}"` : ''} title="${escHtml(ev.title)} (${fmtMin(ev.startMin)}–${fmtMin(ev.endMin)})">
+          <div class="gcal-event-top">
+            <span>${fmtMin(ev.startMin)}–${fmtMin(ev.endMin)}${ev.kind === 'paper' ? ' · Paper' : ''}</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;">${colCount > 1 ? '<span style="color:var(--conflict);" title="Overlaps with another Going item">⚠</span>' : ''}${statusTag}</span>
+          </div>
+          <div class="gcal-event-title" ${isMedium ? 'style="-webkit-line-clamp:1;"' : ''}>${escHtml(ev.title)}</div>
+          ${shortRoom || floorTag ? `<div class="gcal-event-meta">${floorTag ? `<span class="floor-pill" style="font-size:9.5px;padding:0 4px;">${escHtml(floorTag)}</span>` : ''}<span>${escHtml(shortRoom)}</span></div>` : ''}
+          ${!isMedium && ev.kind === 'paper' ? `<div class="gcal-event-meta" style="opacity:0.8;">in: ${escHtml(ev.session.title)}</div>` : ''}
+        </div>`;
+      }).join('');
+
+      calendarHtml = `<div class="gcal-shell" id="gcalShell" data-day="${escHtml(activeDay)}">
+        <div class="gcal-grid" style="height:${gridHeight}px">
+          ${hourRows.join('')}
+          <div class="gcal-events-layer">${eventsHtml}</div>
+          ${showNowLine ? `<div class="gcal-now-line" style="top:${nowTopPx.toFixed(1)}px"><span class="gcal-now-pill">${escHtml(now.label)}</span><span class="gcal-now-dot"></span></div>` : ''}
+        </div>
+      </div>`;
+    }
+
+    // Quick lock-in picker from today's Starred items (expanded automatically when day has 0 Going items!)
+    const showPickerList = !dayGoing.length || state.gcalShowPicker;
+    const pickerHtml = dayStarred.length
+      ? `<div class="gcal-picker">
+          <div class="gcal-picker-head" id="gcalPickerToggle">
+            <h3>${showPickerList ? '▾' : '▸'} Lock in from your Starred items on ${escHtml(dayObj ? dayObj.label : activeDay)} (${dayStarred.length})</h3>
+            <span style="font-size:11.5px;color:var(--ink-3);">Tap ♡ to add to calendar</span>
+          </div>
+          ${showPickerList ? `<div class="gcal-picker-list">
+            ${dayStarred.map((e) => {
+              const isG = state.going.has(e.key);
+              const floorTag = shortFloor(e.floor);
+              const shortRoom = (e.room || '').replace(/,\s*Level\s*\d+M?/i, '');
+              return `<div class="gcal-picker-row ${isG ? 'is-going' : ''}">
+                <button class="going-btn ${isG ? 'going' : ''}" data-action="toggle-going" data-key="${escHtml(e.key)}" type="button" title="${isG ? 'Remove from My Schedule' : 'Add to My Schedule'}">${isG ? '♥' : '♡'}</button>
+                <div style="flex:1;min-width:0;cursor:pointer;" data-action="open-drawer" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''}>
+                  <div style="font-family:var(--font-mono);font-size:11px;color:var(--ink-3);">${fmtMin(e.startMin)}–${fmtMin(e.endMin)} · ${escHtml(e.type)}${shortRoom ? ` · ${floorTag ? `${floorTag} ` : ''}${escHtml(shortRoom)}` : ''}</div>
+                  <div style="font-size:13px;font-weight:700;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(e.title)}</div>
+                </div>
+              </div>`;
+            }).join('')}
+          </div>` : ''}
+        </div>`
+      : '';
+
+    els.mainContent.innerHTML = toolbarHtml + allDayHtml + calendarHtml + pickerHtml;
+
+    const expBtn = $('gcalExportIcsBtn');
+    if (expBtn) expBtn.addEventListener('click', () => exportIcs(allGoing, 'sa2026-my-going-schedule.ics'));
+    const goTl = $('gcalGoTimelineBtn');
+    if (goTl) goTl.addEventListener('click', () => setView('timeline'));
+    const goPl = $('gcalGoPlanBtn');
+    if (goPl) goPl.addEventListener('click', () => setView('my'));
+    const pickerToggle = $('gcalPickerToggle');
+    if (pickerToggle) {
+      pickerToggle.addEventListener('click', () => {
+        state.gcalShowPicker = !showPickerList;
+        render();
+      });
+    }
+
+    const gcalShell = $('gcalShell');
+    if (gcalShell) {
+      const jumpBtn = $('gcalJumpNowBtn');
+      if (jumpBtn && showNowLine) {
+        jumpBtn.addEventListener('click', () => {
+          gcalShell.scrollTo({ top: Math.max(0, nowTopPx - 120), behavior: 'smooth' });
+        });
+      }
+      if (prevScrollTop !== null) {
+        gcalShell.scrollTop = prevScrollTop;
+      } else if (showNowLine) {
+        gcalShell.scrollTop = Math.max(0, nowTopPx - 120);
+      } else if (timedItems.length) {
+        const firstTop = ((Math.min(...timedItems.map((e) => e.startMin)) - minStart) / 60) * PX_PER_HOUR;
+        gcalShell.scrollTop = Math.max(0, firstTop - 36);
+      }
     }
   }
 
@@ -1725,6 +2020,7 @@
     state.drawerSessionId = sessId;
 
     const saveState = getSessionSaveState(s);
+    const goingState = getSessionGoingState(s);
     const attendState = getSessionAttendState(s);
     const sessSkipped = state.skipped.has(`s:${s.id}`);
     const dayObj = state.data.meta.days.find((d) => d.date === s.date);
@@ -1733,6 +2029,7 @@
     els.drawerBadges.innerHTML = `
       <span class="type-badge" style="--cat-color:${catColor(s.type)}">${escHtml(s.type)}</span>
       ${state.hidden.has(s.id) ? '<span class="hidden-pill">Hidden</span>' : ''}
+      ${goingState.whole ? '<span class="going-badge">♥ Going</span>' : ''}
       ${sessSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
       ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : ''}
       ${isFF ? '<span class="key-badge">⚡ Rapid-Star Mode</span>' : (s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : '')}
@@ -1755,6 +2052,7 @@
             ${s.presentations.map((p) => {
               const pKey = `p:${s.id}::${p.id}`;
               const pStarred = state.saved.has(pKey);
+              const pGoing = state.going.has(pKey);
               const pAttended = state.attended.has(pKey);
               const pSkipped = state.skipped.has(pKey);
               const isFocus = highlightPresId && p.id === highlightPresId;
@@ -1766,9 +2064,10 @@
 
               return `<div class="drawer-paper-card ${pStarred && !pSkipped ? 'is-starred' : ''}" id="dp-${escHtml(p.id)}" style="${isFocus ? 'box-shadow:0 0 0 2px var(--accent);' : ''}${pSkipped ? 'opacity:0.62;border-style:dashed;' : ''}">
                 <div class="paper-card-bar">
-                  <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT${pAttended ? ' · <span style="color:var(--live)">✓ Attended</span>' : ''}${pSkipped ? ' · <span>✕ Won\'t Go</span>' : ''}</div>
+                  <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT${pGoing ? ' · <span style="color:var(--going)">♥ Going</span>' : ''}${pAttended ? ' · <span style="color:var(--live)">✓ Attended</span>' : ''}${pSkipped ? ' · <span>✕ Won\'t Go</span>' : ''}</div>
                   <div class="card-actions">
                     ${pStarred || pSkipped ? `<button class="skip-btn ${pSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="${escHtml(pKey)}" type="button" title="${pSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred to read later)'}">✕</button>` : ''}
+                    <button class="going-btn ${pGoing ? 'going' : ''}" data-action="toggle-going" data-key="${escHtml(pKey)}" type="button" title="${pGoing ? 'Remove from My Schedule (Going)' : 'Definitely going — add to My Schedule'}">${pGoing ? '♥' : '♡'}</button>
                     <button class="attend-btn ${pAttended ? 'attended' : ''}" data-action="toggle-attended" data-key="${escHtml(pKey)}" type="button" title="${pAttended ? 'Unmark attended' : 'Mark paper attended'}">✓</button>
                     <button class="star-btn ${pStarred ? 'starred' : ''}" data-action="star-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" title="Star this paper">${pStarred ? '★' : '☆'}</button>
                   </div>
@@ -1838,6 +2137,9 @@
       </div>
 
       <div class="drawer-action-row">
+        <button class="secondary-btn" data-action="toggle-going" data-key="s:${escHtml(s.id)}" type="button" ${goingState.whole ? 'style="background:var(--going-soft);border-color:color-mix(in srgb, var(--going) 55%, var(--border));color:var(--going);font-weight:700;"' : ''}>
+          ${goingState.whole ? '♥ Going' : '♡ Going'}
+        </button>
         <button class="${saveState.whole ? 'secondary-btn' : 'primary-btn'}" data-action="star-session" data-sid="${escHtml(s.id)}" type="button">
           ${saveState.whole ? '★ Saved in My Plan' : '☆ Add Session to My Plan'}
         </button>
@@ -2237,10 +2539,10 @@
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', String(active));
     });
-    const isMy = view === 'my';
-    els.searchRow.style.display = isMy ? 'none' : 'flex';
-    els.quickChips.style.display = isMy ? 'none' : 'flex';
-    if (isMy) els.filterPanel.classList.remove('open');
+    const hideControls = view === 'my' || view === 'schedule';
+    els.searchRow.style.display = hideControls ? 'none' : 'flex';
+    els.quickChips.style.display = hideControls ? 'none' : 'flex';
+    if (hideControls) els.filterPanel.classList.remove('open');
     updateSavedIndicators();
     render();
   }
@@ -2282,6 +2584,14 @@
       const entries = getMyPlanEntries();
       els.resultSummary.innerHTML = `Showing <strong>${entries.length}</strong> saved item${entries.length === 1 ? '' : 's'}`;
       renderMyScheduleView();
+      return;
+    }
+
+    if (state.view === 'schedule') {
+      renderMyScheduleCalendarView();
+      const allGoing = getGoingEntries();
+      const dayGoing = allGoing.filter((e) => e.date === state.day);
+      els.resultSummary.innerHTML = `My Schedule: <strong>${dayGoing.length}</strong> confirmed on this day · <strong>${allGoing.length}</strong> total ♥`;
       return;
     }
 
@@ -2528,6 +2838,18 @@
         target.classList.toggle('active', nowStarred);
         target.textContent = nowStarred ? '★ Session' : '☆ Session';
         render();
+      } else if (action === 'toggle-going') {
+        e.stopPropagation();
+        const k = target.dataset.key;
+        if (k) {
+          toggleGoing(k);
+          render();
+          if (state.drawerSessionId) {
+            const scrollY = els.drawerBody.scrollTop;
+            openDrawer(state.drawerSessionId);
+            els.drawerBody.scrollTop = scrollY;
+          }
+        }
       } else if (action === 'toggle-attended') {
         e.stopPropagation();
         const k = target.dataset.key;
@@ -2648,7 +2970,7 @@
     document.addEventListener('keydown', (e) => {
       const drawerOpen = els.detailDrawer.classList.contains('open');
       if (e.key === 'Escape' && drawerOpen) closeDrawer();
-      if (e.key === '/' && document.activeElement !== els.searchInput && state.view !== 'my' && !drawerOpen) {
+      if (e.key === '/' && document.activeElement !== els.searchInput && state.view !== 'my' && state.view !== 'schedule' && !drawerOpen) {
         e.preventDefault();
         els.searchInput.focus();
       }
