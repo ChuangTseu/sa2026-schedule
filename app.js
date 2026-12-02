@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.13.4';
+  const APP_VERSION = 'v1.13.5';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -167,6 +167,26 @@
     if (!floor || floor === 'Other') return '';
     const m = floor.match(/Level\s*(\d+M?)/i);
     return m ? `L${m[1]}` : floor;
+  }
+
+  function shortRoomBadge(room, floor) {
+    if (!room) return shortFloor(floor);
+    const clean = room.replace(/,\s*Level\s*\d+M?/i, '').trim();
+    let m;
+    if ((m = clean.match(/Meeting Room\s+(\d+(?:\s*[\/&]\s*\d+)?)/i))) {
+      return m[1].replace(/\s*[\/&]\s*/g, '/');
+    }
+    if ((m = clean.match(/Conference Hall\s+(\d+)/i))) return `Conf ${m[1]}`;
+    if (/Conference Hall Foyer/i.test(clean)) return 'Conf Foyer';
+    if (/Plenary Hall/i.test(clean)) return 'Plenary L1';
+    if (/Plenary Theatre/i.test(clean)) return 'Theatre L3';
+    if (/Exhibition Halls?\s+6.*Talk Stage/i.test(clean)) return 'H6 Stage';
+    if (/Exhibition Halls?\s+6/i.test(clean)) return 'Hall 6';
+    if (/Exhibition Halls?\s+7/i.test(clean)) return 'Hall 7';
+    if ((m = clean.match(/Hospitality Suite\s+(\w+)/i))) return `Suite ${m[1]}`;
+    if ((m = clean.match(/Club Suite\s+(\w+)/i))) return `Club ${m[1]}`;
+    const first = clean.split(',')[0].trim();
+    return first.length > 12 ? `${first.slice(0, 11)}…` : first;
   }
 
   function escHtml(s) {
@@ -1749,7 +1769,7 @@
     // Starred (non-skipped) items on this day for the quick lock-in picker
     const dayStarred = getMyPlanEntries().filter((e) => e.date === activeDay && !state.skipped.has(e.key));
 
-    const PX_PER_HOUR = 84;
+    const PX_PER_HOUR = 108;
     const minTimedStart = timedItems.length ? Math.min(...timedItems.map((e) => e.startMin)) : 9 * 60;
     const maxTimedEnd = timedItems.length ? Math.max(...timedItems.map((e) => e.endMin)) : 19 * 60;
     const startHour = Math.max(7, Math.min(8, Math.floor(minTimedStart / 60)));
@@ -1807,13 +1827,13 @@
 
       const laidOut = layoutGcalEvents(timedItems);
       const eventsHtml = laidOut.map(({ ev, colIdx, colCount }) => {
-        const durMin = Math.max(15, ev.endMin - ev.startMin);
+        const durMin = Math.max(10, ev.endMin - ev.startMin);
         const topPx = ((ev.startMin - minStart) / 60) * PX_PER_HOUR;
-        const heightPx = Math.max(26, (durMin / 60) * PX_PER_HOUR - 3);
+        const heightPx = Math.max(19, (durMin / 60) * PX_PER_HOUR - 2);
         const leftPct = (colIdx / colCount) * 100;
         const widthPct = 100 / colCount;
-        const isCompact = heightPx < 44;
-        const isMedium = heightPx >= 44 && heightPx < 74;
+        const isCompact = heightPx < 46;
+        const isMedium = heightPx >= 46 && heightPx < 78;
 
         const isAttended = state.attended.has(ev.key);
         const isLive = ev.date === now.date && ev.startMin <= now.minutes && ev.endMin > now.minutes;
@@ -1822,6 +1842,7 @@
         const isPast = (ev.date < now.date || (ev.date === now.date && ev.endMin <= now.minutes)) && !isRecentEnd;
         const floorTag = shortFloor(ev.floor);
         const shortRoom = (ev.room || '').replace(/,\s*Level\s*\d+M?/i, '');
+        const roomPillText = shortRoomBadge(ev.room, ev.floor);
 
         const statusTag = isLive
           ? '<span class="live-badge" style="padding:0 5px;font-size:9.5px;">● LIVE</span>'
@@ -1833,7 +1854,7 @@
           return `<div class="gcal-event is-compact ${isPast ? 'is-past' : ''}" style="top:${topPx.toFixed(1)}px;height:${heightPx.toFixed(1)}px;left:${leftPct.toFixed(2)}%;width:calc(${widthPct.toFixed(2)}% - 4px);--cat-color:${catColor(ev.type)}" data-action="open-drawer" data-sid="${escHtml(ev.session.id)}" ${ev.pres ? `data-pid="${escHtml(ev.pres.id)}"` : ''} title="${escHtml(ev.title)} (${fmtMin(ev.startMin)}–${fmtMin(ev.endMin)}${shortRoom ? ` · ${shortRoom}` : ''})">
             <span class="gcal-event-time">${fmtMin(ev.startMin)}</span>
             <span class="gcal-event-title">${escHtml(ev.title)}</span>
-            ${floorTag ? `<span class="floor-pill" style="font-size:9.5px;padding:0 4px;">${escHtml(floorTag)}</span>` : ''}
+            ${roomPillText ? `<span class="gcal-room-pill">${escHtml(roomPillText)}</span>` : ''}
             ${statusTag}
           </div>`;
         }
