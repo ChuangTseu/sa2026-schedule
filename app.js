@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.13.1';
+  const APP_VERSION = 'v1.13.2';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
@@ -368,6 +368,20 @@
       showToast('Restored to planned schedule');
       return false;
     }
+    // If tapping Undo Won't Go on a parent session that is implicitly Won't Go via all starred children, restore its starred children
+    if (key.startsWith('s:')) {
+      const sess = state.sessionById.get(key.slice(2));
+      if (sess && isSessionEffectivelySkipped(sess)) {
+        for (const p of sess.presentations || []) {
+          const pk = `p:${sess.id}::${p.id}`;
+          if (state.saved.has(pk)) state.skipped.delete(pk);
+        }
+        persistSaved();
+        updateSavedIndicators();
+        showToast('Restored starred talks to planned schedule');
+        return false;
+      }
+    }
     state.skipped.add(key);
     state.attended.delete(key);
     state.going.delete(key);
@@ -375,6 +389,25 @@
     updateSavedIndicators();
     showToast("Marked Won't Go (kept starred to read later)");
     return true;
+  }
+
+  function isSessionEffectivelySkipped(sess) {
+    if (!sess) return false;
+    if (state.skipped.has(`s:${sess.id}`)) return true;
+    // Parent starred solely via starred sub-sessions is effectively Won't Go if ALL starred sub-sessions are Won't Go
+    if (!state.saved.has(`s:${sess.id}`) && sess.presentations && sess.presentations.length > 0) {
+      let starredChildren = 0;
+      let skippedStarredChildren = 0;
+      for (const p of sess.presentations) {
+        const pk = `p:${sess.id}::${p.id}`;
+        if (state.saved.has(pk)) {
+          starredChildren++;
+          if (state.skipped.has(pk)) skippedStarredChildren++;
+        }
+      }
+      if (starredChildren > 0 && skippedStarredChildren === starredChildren) return true;
+    }
+    return false;
   }
 
   function getSessionSaveState(sess) {
@@ -623,7 +656,7 @@
       }
 
       if (isHid && !state.includeHidden) continue;
-      if (state.hideSkipped && state.skipped.has(`s:${s.id}`)) continue;
+      if (state.hideSkipped && isSessionEffectivelySkipped(s)) continue;
       if (state.day !== 'all' && s.date !== state.day) continue;
 
       if (state.starredOnly) {
@@ -701,7 +734,7 @@
     } else {
       for (const s of state.data.sessions) {
         if (state.hidden.has(s.id) && !state.includeHidden) continue;
-        if (state.hideSkipped && state.skipped.has(`s:${s.id}`)) continue;
+        if (state.hideSkipped && isSessionEffectivelySkipped(s)) continue;
         if (state.hideAllDay && s._isAllDay && !state.query.trim()) continue;
         counts.set(s.date, (counts.get(s.date) || 0) + 1);
       }
@@ -761,7 +794,7 @@
       let otherDayNote = '';
       if (state.day !== 'all' && tokens.length) {
         const otherMatches = state.data.sessions.filter(
-          (s) => (!state.hidden.has(s.id) || state.includeHidden) && !(state.hideSkipped && state.skipped.has(`s:${s.id}`)) && s.date !== state.day && tokens.every((t) => s._search.includes(t))
+          (s) => (!state.hidden.has(s.id) || state.includeHidden) && !(state.hideSkipped && isSessionEffectivelySkipped(s)) && s.date !== state.day && tokens.every((t) => s._search.includes(t))
         ).length;
         if (otherMatches > 0) {
           otherDayNote = `<p>Found <strong>${otherMatches}</strong> match${otherMatches === 1 ? '' : 'es'} on other conference days.</p>
@@ -851,7 +884,7 @@
     const instLine = (s.institutions || []).slice(0, 4).join(' · ')
       + ((s.institutions || []).length > 4 ? ` +${s.institutions.length - 4}` : '');
 
-    const isSkipped = state.skipped.has(`s:${s.id}`);
+    const isSkipped = isSessionEffectivelySkipped(s);
     const isHiddenInline = isHidden && !state.showHiddenOnly;
     const dimPast = isPast && !isRecentEnd && !isSkipped && !isHiddenInline && !state.showHiddenOnly;
 
@@ -861,7 +894,7 @@
     else if (isRecentEnd) timeBadge = `<span class="recent-ended-badge">${endedAgo === 0 ? 'Just ended' : `Ended ${endedAgo}m ago`}</span>`;
     else if (isPast && !attendState.any && !isSkipped) timeBadge = '<span class="floor-pill">Ended</span>';
 
-    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${isHiddenInline ? 'is-hidden-inline' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)};${dimPast ? 'opacity:0.64;' : ''}" data-session-id="${escHtml(s.id)}">
+    return `<article class="session-card ${saveState.any && !isSkipped ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${isHiddenInline ? 'is-hidden-inline' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)};${dimPast ? 'opacity:0.64;' : ''}" data-session-id="${escHtml(s.id)}">
       <div class="card-top">
         <div class="card-meta-badges">
           <span class="type-badge">${escHtml(s.type)}</span>
@@ -1284,7 +1317,7 @@
           const saveState = getSessionSaveState(s);
           const goingState = getSessionGoingState(s);
           const attendState = getSessionAttendState(s);
-          const sessSkipped = state.skipped.has(`s:${s.id}`);
+          const sessSkipped = isSessionEffectivelySkipped(s);
           const sessHidden = state.hidden.has(s.id);
           const hasSub = s.presentations && s.presentations.length > 0;
           const pCnt = hasSub ? ` · ${s.presentations.length} talks` : '';
@@ -2034,7 +2067,7 @@
     const saveState = getSessionSaveState(s);
     const goingState = getSessionGoingState(s);
     const attendState = getSessionAttendState(s);
-    const sessSkipped = state.skipped.has(`s:${s.id}`);
+    const sessSkipped = isSessionEffectivelySkipped(s);
     const dayObj = state.data.meta.days.find((d) => d.date === s.date);
     const isFF = isFastForwardSession(s);
 
