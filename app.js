@@ -6,13 +6,14 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.11.3';
+  const APP_VERSION = 'v1.12';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
   const SKIPPED_KEY = 'sa2026_skipped_v1';
   const HIDDEN_KEY = 'sa2026_hidden_v1';
   const HIDE_SKIPPED_KEY = 'sa2026_hide_skipped_v1';
+  const INCLUDE_HIDDEN_KEY = 'sa2026_include_hidden_v1';
   const TYPE_ORDER_KEY = 'sa2026_type_order_v1';
   const TIMELINE_GROUP_KEY = 'sa2026_tl_group_v1';
   const THEME_KEY = 'sa2026_theme_v1';
@@ -64,6 +65,7 @@
     skipped: new Set(), // starred keys marked as "Won't Go" (excluded from conflicts & upcoming)
     hidden: new Set(), // session IDs hidden from Agenda & Timeline
     showHiddenOnly: false,
+    includeHidden: false, // show hidden sessions inline (dimmed/dashed) in Agenda & Timeline
     hideSkipped: false,
     typeOrder: [], // custom user order for Timeline Program Type rows
     myFilter: 'all', // 'all' | 'upcoming' | 'attended' | 'skipped' | 'unsynced' | 'synced'
@@ -109,6 +111,7 @@
     passFilter: $('passFilter'),
     hideAllDayToggle: $('hideAllDayToggle'),
     hideSkippedToggle: $('hideSkippedToggle'),
+    includeHiddenToggle: $('includeHiddenToggle'),
     resetFiltersBtn: $('resetFiltersBtn'),
     resultSummary: $('resultSummary'),
     dataMeta: $('dataMeta'),
@@ -224,6 +227,8 @@
       }
       const rawHideSkip = localStorage.getItem(HIDE_SKIPPED_KEY);
       if (rawHideSkip === '1' || rawHideSkip === 'true') state.hideSkipped = true;
+      const rawIncHid = localStorage.getItem(INCLUDE_HIDDEN_KEY);
+      if (rawIncHid === '1' || rawIncHid === 'true') state.includeHidden = true;
       const rawTypeOrder = localStorage.getItem(TYPE_ORDER_KEY);
       if (rawTypeOrder) {
         const arrT = JSON.parse(rawTypeOrder);
@@ -265,6 +270,7 @@
       localStorage.setItem(SKIPPED_KEY, JSON.stringify([...state.skipped]));
       localStorage.setItem(HIDDEN_KEY, JSON.stringify([...state.hidden]));
       localStorage.setItem(HIDE_SKIPPED_KEY, state.hideSkipped ? '1' : '0');
+      localStorage.setItem(INCLUDE_HIDDEN_KEY, state.includeHidden ? '1' : '0');
       localStorage.setItem(TYPE_ORDER_KEY, JSON.stringify(state.typeOrder));
       localStorage.setItem(TIMELINE_GROUP_KEY, state.timelineGroup);
     } catch (_) {}
@@ -572,7 +578,7 @@
         continue;
       }
 
-      if (isHid) continue;
+      if (isHid && !state.includeHidden) continue;
       if (state.hideSkipped && state.skipped.has(`s:${s.id}`)) continue;
       if (state.day !== 'all' && s.date !== state.day) continue;
 
@@ -645,7 +651,7 @@
     const now = getMytNow();
     const counts = new Map();
     for (const s of state.data.sessions) {
-      if (state.hidden.has(s.id)) continue;
+      if (state.hidden.has(s.id) && !state.includeHidden) continue;
       if (state.hideSkipped && state.skipped.has(`s:${s.id}`)) continue;
       if (state.hideAllDay && s._isAllDay && !state.query.trim()) continue;
       counts.set(s.date, (counts.get(s.date) || 0) + 1);
@@ -703,7 +709,7 @@
       let otherDayNote = '';
       if (state.day !== 'all' && tokens.length) {
         const otherMatches = state.data.sessions.filter(
-          (s) => !state.hidden.has(s.id) && !(state.hideSkipped && state.skipped.has(`s:${s.id}`)) && s.date !== state.day && tokens.every((t) => s._search.includes(t))
+          (s) => (!state.hidden.has(s.id) || state.includeHidden) && !(state.hideSkipped && state.skipped.has(`s:${s.id}`)) && s.date !== state.day && tokens.every((t) => s._search.includes(t))
         ).length;
         if (otherMatches > 0) {
           otherDayNote = `<p>Found <strong>${otherMatches}</strong> match${otherMatches === 1 ? '' : 'es'} on other conference days.</p>
@@ -793,7 +799,8 @@
       + ((s.institutions || []).length > 4 ? ` +${s.institutions.length - 4}` : '');
 
     const isSkipped = state.skipped.has(`s:${s.id}`);
-    const dimPast = isPast && !isRecentEnd && !isSkipped && !state.showHiddenOnly;
+    const isHiddenInline = isHidden && !state.showHiddenOnly;
+    const dimPast = isPast && !isRecentEnd && !isSkipped && !isHiddenInline && !state.showHiddenOnly;
 
     let timeBadge = '';
     if (isLive) timeBadge = '<span class="live-badge">● LIVE</span>';
@@ -801,10 +808,11 @@
     else if (isRecentEnd) timeBadge = `<span class="recent-ended-badge">${endedAgo === 0 ? 'Just ended' : `Ended ${endedAgo}m ago`}</span>`;
     else if (isPast && !attendState.any && !isSkipped) timeBadge = '<span class="floor-pill">Ended</span>';
 
-    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)};${dimPast ? 'opacity:0.64;' : ''}" data-session-id="${escHtml(s.id)}">
+    return `<article class="session-card ${saveState.any ? 'is-starred' : ''} ${attendState.any ? 'is-attended' : ''} ${isSkipped ? 'is-skipped' : ''} ${isHiddenInline ? 'is-hidden-inline' : ''} ${hasConflict ? 'has-conflict' : ''}" style="--cat-color: ${catColor(s.type)};${dimPast ? 'opacity:0.64;' : ''}" data-session-id="${escHtml(s.id)}">
       <div class="card-top">
         <div class="card-meta-badges">
           <span class="type-badge">${escHtml(s.type)}</span>
+          ${isHiddenInline ? '<span class="hidden-pill">Hidden</span>' : ''}
           ${s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : ''}
           ${isSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
           ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : (attendState.childCount > 0 ? `<span class="live-badge">✓ ${attendState.childCount} Attended</span>` : '')}
@@ -1219,9 +1227,10 @@
           const saveState = getSessionSaveState(s);
           const attendState = getSessionAttendState(s);
           const sessSkipped = state.skipped.has(`s:${s.id}`);
+          const sessHidden = state.hidden.has(s.id);
           const hasSub = s.presentations && s.presentations.length > 0;
           const pCnt = hasSub ? ` · ${s.presentations.length} talks` : '';
-          const prefix = `${sessSkipped ? '✕ ' : ''}${attendState.any ? '✓ ' : ''}${saveState.any ? '<span class="tl-star-pip">★</span>' : ''}`;
+          const prefix = `${sessHidden ? '⊘ ' : ''}${sessSkipped ? '✕ ' : ''}${attendState.any ? '✓ ' : ''}${saveState.any ? '<span class="tl-star-pip">★</span>' : ''}`;
 
           let subHtml = '';
           if (hasSub) {
@@ -1257,7 +1266,7 @@
             subHtml = `<div class="tl-subtrack">${segs}</div>`;
           }
 
-          blocks.push(`<div class="tl-block ${hasSub ? 'has-subtalks' : ''} ${saveState.any && !sessSkipped ? 'is-starred' : ''} ${sessSkipped ? 'is-skipped' : ''}" style="left:${left}px;width:${width}px;top:${top}px;--cat-color:${catColor(s.type)}" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="${escHtml(s.title)} (${fmtMin(s.startMin)}–${fmtMin(s.endMin)})">
+          blocks.push(`<div class="tl-block ${hasSub ? 'has-subtalks' : ''} ${saveState.any && !sessSkipped && !sessHidden ? 'is-starred' : ''} ${sessSkipped ? 'is-skipped' : ''} ${sessHidden ? 'is-hidden-inline' : ''}" style="left:${left}px;width:${width}px;top:${top}px;--cat-color:${catColor(s.type)}" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="${escHtml(s.title)} (${fmtMin(s.startMin)}–${fmtMin(s.endMin)})${sessHidden ? ' · Hidden' : ''}">
             <div>
               <div class="tl-block-title">${prefix}${escHtml(s.title)}</div>
               <div class="tl-block-sub">${fmtMin(s.startMin)}–${fmtMin(s.endMin)} · ${escHtml(s.type)}${pCnt}</div>
@@ -1723,6 +1732,7 @@
 
     els.drawerBadges.innerHTML = `
       <span class="type-badge" style="--cat-color:${catColor(s.type)}">${escHtml(s.type)}</span>
+      ${state.hidden.has(s.id) ? '<span class="hidden-pill">Hidden</span>' : ''}
       ${sessSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
       ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : ''}
       ${isFF ? '<span class="key-badge">⚡ Rapid-Star Mode</span>' : (s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : '')}
@@ -2240,6 +2250,7 @@
     state.quick = '';
     state.starredOnly = false;
     state.showHiddenOnly = false;
+    state.includeHidden = false;
     state.hideSkipped = false;
     state.type = '';
     state.topic = '';
@@ -2254,6 +2265,7 @@
     els.roomFilter.value = '';
     els.passFilter.value = '';
     if (els.hideSkippedToggle) els.hideSkippedToggle.checked = false;
+    if (els.includeHiddenToggle) els.includeHiddenToggle.checked = false;
     document.querySelectorAll('.qchip[data-quick]').forEach((c) => c.classList.remove('active'));
     const soBtn = $('starredOnlyQuickBtn');
     if (soBtn) soBtn.classList.remove('active');
@@ -2279,11 +2291,14 @@
     const hideSkippedBtnHtml = !state.showHiddenOnly && (state.skipped.size > 0 || state.hideSkipped)
       ? `<button class="hidden-bar-btn ${state.hideSkipped ? 'active' : ''}" data-action="toggle-hide-skipped" type="button" title="Toggle hiding items marked Won't Go">${state.hideSkipped ? `✕ Hiding Won't Go (${state.skipped.size})` : `Hide Won't Go (${state.skipped.size})`}</button>`
       : '';
+    const showHiddenInlineBtnHtml = !state.showHiddenOnly && (state.hidden.size > 0 || state.includeHidden)
+      ? `<button class="hidden-bar-btn ${state.includeHidden ? 'active' : ''}" data-action="toggle-include-hidden" type="button" title="Show hidden sessions inline in Agenda & Timeline">${state.includeHidden ? '👁 Showing Hidden' : 'Show Hidden'}</button>`
+      : '';
     const hiddenBtnHtml = state.hidden.size > 0
       ? `<button class="hidden-bar-btn ${state.showHiddenOnly ? 'active' : ''}" data-action="toggle-hidden-view" type="button">${state.showHiddenOnly ? '← Back to Agenda' : `Hidden (${state.hidden.size})`}</button>`
       : '';
 
-    els.resultSummary.innerHTML = `${state.showHiddenOnly ? 'Viewing hidden: ' : 'Showing '}<strong>${sessions.length}</strong> session${sessions.length === 1 ? '' : 's'}${totalPres ? ` · <strong>${totalPres}</strong> talks` : ''}${hideSkippedBtnHtml}${hiddenBtnHtml}`;
+    els.resultSummary.innerHTML = `${state.showHiddenOnly ? 'Viewing hidden: ' : 'Showing '}<strong>${sessions.length}</strong> session${sessions.length === 1 ? '' : 's'}${totalPres ? ` · <strong>${totalPres}</strong> talks` : ''}${hideSkippedBtnHtml}${showHiddenInlineBtnHtml}${hiddenBtnHtml}`;
 
     if (state.view === 'timeline' && !state.showHiddenOnly) {
       renderTimelineView(sessions);
@@ -2443,6 +2458,14 @@
       });
     }
 
+    if (els.includeHiddenToggle) {
+      els.includeHiddenToggle.addEventListener('change', () => {
+        state.includeHidden = els.includeHiddenToggle.checked;
+        persistSaved();
+        render();
+      });
+    }
+
     els.resetFiltersBtn.addEventListener('click', resetAllFilters);
 
     els.icsFileInput.addEventListener('change', (e) => {
@@ -2550,6 +2573,12 @@
         if (els.hideSkippedToggle) els.hideSkippedToggle.checked = state.hideSkipped;
         persistSaved();
         render();
+      } else if (action === 'toggle-include-hidden') {
+        e.stopPropagation();
+        state.includeHidden = !state.includeHidden;
+        if (els.includeHiddenToggle) els.includeHiddenToggle.checked = state.includeHidden;
+        persistSaved();
+        render();
       } else if (action === 'toggle-hidden-view') {
         e.stopPropagation();
         state.showHiddenOnly = !state.showHiddenOnly;
@@ -2570,6 +2599,8 @@
         const cnt = state.hidden.size;
         state.hidden.clear();
         state.showHiddenOnly = false;
+        state.includeHidden = false;
+        if (els.includeHiddenToggle) els.includeHiddenToggle.checked = false;
         persistSaved();
         render();
         showToast(`Restored all ${cnt} hidden session${cnt === 1 ? '' : 's'}`);
@@ -2630,6 +2661,7 @@
     setInterval(updateClock, 30000);
     loadSaved();
     if (els.hideSkippedToggle) els.hideSkippedToggle.checked = state.hideSkipped;
+    if (els.includeHiddenToggle) els.includeHiddenToggle.checked = state.includeHidden;
     bindEvents();
 
     // Register offline service worker when served over http(s)
