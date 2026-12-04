@@ -372,6 +372,70 @@ def fetch_presentation_detail(pres_id: str, sess_id: str):
     }
 
 
+def fetch_session_page(sess_id: str):
+    url = f"{BASE_URL}/?post_type=page&p=16&sess={sess_id}"
+    page = fetch_text(url, timeout=15, retries=2)
+
+    m_desc = re.search(r'<div class="info-section session-description">(.*?)</div>', page, re.S)
+    session_desc = ""
+    if m_desc:
+        raw_desc = re.sub(r'<span class="info-label">.*?</span>', "", m_desc.group(1), flags=re.S)
+        session_desc = clean_text(raw_desc)
+
+    chairs = []
+    m_ch = re.search(r'class="[^"]*session-chair-list[^"]*">(.*?)</span>\s*</div>', page, re.S)
+    if m_ch:
+        for cm in re.finditer(r'<div class="presenter-name">(.*?)</div>', m_ch.group(1), re.S):
+            cname = clean_text(cm.group(1))
+            if cname and cname not in chairs:
+                chairs.append(cname)
+
+    embedded_pres = []
+    m_cont = re.search(r'<div class="info-section session-contents">(.*?)</table>', page, re.S)
+    if m_cont:
+        chunks = re.split(r'(?=<tr class="agenda-item")', m_cont.group(1))
+        for idx, cchunk in enumerate(chunks[1:], start=1):
+            mc_tr = re.match(r"<tr([^>]*)>", cchunk)
+            if not mc_tr:
+                continue
+            cattrs = dict(re.findall(r'([a-zA-Z0-9_-]+)="([^"]*)"', mc_tr.group(1)))
+            c_ssid = cattrs.get("ssid", "").strip()
+            if not c_ssid or c_ssid == "none":
+                m_pid = re.search(r'p=15&(?:amp;)?id=([a-zA-Z0-9_]+)', cchunk)
+                c_ssid = m_pid.group(1) if m_pid else ""
+            if not c_ssid:
+                continue
+            c_sutc = cattrs.get("s_utc", "").strip()
+            c_eutc = cattrs.get("e_utc", "").strip()
+            m_img = re.search(r'src="(/wp-content/linklings_snippets/representative_images/[^"]+)"', cchunk)
+            img_url = (BASE_URL + m_img.group(1)) if m_img else ""
+            m_link = re.search(r'<a[^>]*href="([^"]*p=15[^"]*)"[^>]*>(.*?)</a>', cchunk, re.S)
+            if m_link:
+                chref = html_lib.unescape(m_link.group(1))
+                curl = BASE_URL + chref if chref.startswith("/") else chref
+                ctitle = clean_text(m_link.group(2))
+            else:
+                curl = f"{BASE_URL}/?post_type=page&p=15&id={c_ssid}&sess={sess_id}"
+                ctitle = ""
+            c_people = parse_people_from_row(cchunk)
+            embedded_pres.append({
+                "presId": c_ssid,
+                "num": idx,
+                "startUtc": c_sutc,
+                "endUtc": c_eutc,
+                "title": ctitle,
+                "image": img_url,
+                "presenters": c_people,
+                "url": curl,
+            })
+
+    return {
+        "sessionDesc": session_desc,
+        "chairs": chairs,
+        "embeddedPres": embedded_pres,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="Scrape SIGGRAPH Asia 2026 schedule into data/schedule.json")
     parser.add_argument("--enrich-abstracts", action="store_true", help="Politely fetch individual presentation abstracts & affiliations")
@@ -405,6 +469,81 @@ def main():
             details = json.loads(cache_path.read_text(encoding="utf-8"))
         except Exception:
             details = {}
+
+    if args.enrich_abstracts:
+        # Pass A: inspect p=16 session pages for sessions with no singlePresId and no inline presentations
+        # (discovers embedded Featured Session / BoF / Workshop talks like sess385 -> FS_105!)
+        sess_tasks = []
+        seen_sids = set()
+        for s in all_sessions:
+            sid = s["sessionId"]
+            if s["singlePresId"] or s["presentations"] or s["type"] == "General Location" or sid == "sess169":
+                continue
+            sk = f"SESS|{sid}"
+            if sk not in seen_sids and sk not in details:
+                seen_sids.add(sk)
+                sess_tasks.append((sid, sk))
+
+        if sess_tasks:
+            print(f"    Inspecting {len(sess_tasks)} p=16 session pages for embedded talks...", flush=True)
+            consecutive_errs = 0
+            for i, (sid, sk) in enumerate(sess_tasks, start=1):
+                try:
+                    details[sk] = fetch_session_page(sid)
+                    consecutive_errs = 0
+                except Exception as e:
+                    consecutive_errs += 1
+                    print(f"    Warn session ({i}/{len(sess_tasks)}) {sid}: {e}", flush=True)
+                    if consecutive_errs >= 5:
+                        print("    Stopping session inspection early to avoid throttling.", flush=True)
+                        break
+                if i % 20 == 0 or i == len(sess_tasks):
+                    cache_path.write_text(json.dumps(details, ensure_ascii=False), encoding="utf-8")
+                    print(f"    Inspected {i}/{len(sess_tasks)} session pages ({time.time() - t0:.1f}s)", flush=True)
+                time.sleep(args.delay)
+
+    # Apply any cached p=16 session-page discoveries BEFORE Pass B presentation enrichment
+    for s in all_sessions:
+        sinfo = details.get(f"SESS|{s['sessionId']}")
+        if not sinfo:
+            continue
+        if sinfo.get("chairs") and not s["chairs"]:
+            s["chairs"] = sinfo["chairs"]
+        emb = sinfo.get("embeddedPres") or []
+        if len(emb) == 1 and not s["singlePresId"] and not s["presentations"]:
+            ep = emb[0]
+            s["singlePresId"] = ep["presId"]
+            s["calId"] = f"{s['sessionId']}--{ep['presId']}"
+            if ep.get("image") and not s["image"]:
+                s["image"] = ep["image"]
+            if ep.get("presenters") and not s["presenters"]:
+                s["presenters"] = ep["presenters"]
+        elif 2 <= len(emb) <= 12 and not s["presentations"]:
+            for idx, ep in enumerate(emb, start=1):
+                c_sutc = ep.get("startUtc") or s["startUtc"]
+                c_eutc = ep.get("endUtc") or s["endUtc"]
+                _, c_smin = utc_to_myt(c_sutc)
+                _, c_emin = utc_to_myt(c_eutc)
+                if c_emin < c_smin:
+                    c_emin += 24 * 60
+                s["presentations"].append({
+                    "id": f"{s['sessionId']}--{ep['presId']}",
+                    "presId": ep["presId"],
+                    "num": idx,
+                    "startUtc": c_sutc,
+                    "endUtc": c_eutc,
+                    "startMin": c_smin,
+                    "endMin": c_emin,
+                    "title": ep.get("title") or s["title"],
+                    "abstract": "",
+                    "image": ep.get("image", ""),
+                    "presenters": ep.get("presenters", []),
+                    "institutions": [],
+                    "url": ep.get("url") or s["url"],
+                })
+        elif sinfo.get("sessionDesc") and not s["abstract"]:
+            extra = f" ({len(emb)} items — see Official Page for full directory)" if len(emb) > 12 else ""
+            s["abstract"] = sinfo["sessionDesc"] + extra
 
     if args.enrich_abstracts:
         detail_tasks = []
@@ -462,6 +601,10 @@ def main():
                     if inst not in seen_sinst:
                         seen_sinst.add(inst)
                         sess_insts.append(inst)
+        if not s["abstract"]:
+            sinfo = details.get(f"SESS|{s['sessionId']}")
+            if sinfo and sinfo.get("sessionDesc"):
+                s["abstract"] = sinfo["sessionDesc"]
 
         if s["abstract"]:
             abs_count += 1
