@@ -6,13 +6,14 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = 'v1.13.5';
+  const APP_VERSION = 'v1.14.0';
   const STORAGE_KEY = 'sa2026_saved_v1';
   const SYNCED_KEY = 'sa2026_synced_v1';
   const ATTENDED_KEY = 'sa2026_attended_v1';
   const GOING_KEY = 'sa2026_going_v1';
   const SKIPPED_KEY = 'sa2026_skipped_v1';
   const HIDDEN_KEY = 'sa2026_hidden_v1';
+  const NOTES_KEY = 'sa2026_notes_v1';
   const HIDE_SKIPPED_KEY = 'sa2026_hide_skipped_v1';
   const INCLUDE_HIDDEN_KEY = 'sa2026_include_hidden_v1';
   const TYPE_ORDER_KEY = 'sa2026_type_order_v1';
@@ -66,12 +67,14 @@
     going: new Set(), // keys hearted as 100% "Going" (shown on vertical My Schedule calendar)
     skipped: new Set(), // starred keys marked as "Won't Go" (excluded from conflicts & upcoming)
     hidden: new Set(), // session IDs hidden from Agenda & Timeline
+    notes: new Map(), // "s:<sessRecId>" or "p:<sessRecId>::<presId>" -> personal note text
+    notesDirty: false,
     showHiddenOnly: false,
     includeHidden: false, // show hidden sessions inline (dimmed/dashed) in Agenda & Timeline
     hideSkipped: false,
     typeOrder: [], // custom user order for Timeline Program Type rows
     gcalShowPicker: false, // expand starred quick-picker below My Schedule calendar
-    myFilter: 'all', // 'all' | 'going' | 'upcoming' | 'attended' | 'skipped' | 'unsynced' | 'synced'
+    myFilter: 'all', // 'all' | 'going' | 'upcoming' | 'attended' | 'noted' | 'skipped' | 'unsynced' | 'synced'
     expandedCards: new Set(),
     day: '2026-12-01',
     view: 'list', // 'list' | 'timeline' | 'my' | 'schedule'
@@ -120,6 +123,7 @@
     dataMeta: $('dataMeta'),
     mainContent: $('mainContent'),
     icsFileInput: $('icsFileInput'),
+    jsonFileInput: $('jsonFileInput'),
     drawerBackdrop: $('drawerBackdrop'),
     detailDrawer: $('detailDrawer'),
     drawerBadges: $('drawerBadges'),
@@ -218,8 +222,187 @@
   }
 
   /* ------------------------------------------------------------------------
-     Saved Schedule Persistence + URL Hash Restore
+     Saved Schedule Persistence, Personal Notes & Lossless Backup Restore
      ------------------------------------------------------------------------ */
+
+  function encodeUtf8Base64Url(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function decodeUtf8Base64Url(b64url) {
+    let b64 = String(b64url || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  function buildBackupState(compact = false) {
+    const notesObj = {};
+    for (const [k, v] of state.notes.entries()) {
+      if (typeof v === 'string' && v.trim()) notesObj[k] = v;
+    }
+    if (compact) {
+      const out = { v: 2 };
+      if (state.saved.size) out.s = [...state.saved];
+      if (state.attended.size) out.a = [...state.attended];
+      if (state.going.size) out.g = [...state.going];
+      if (state.skipped.size) out.k = [...state.skipped];
+      if (state.hidden.size) out.h = [...state.hidden];
+      if (state.synced.size) out.y = [...state.synced];
+      if (Object.keys(notesObj).length) out.n = notesObj;
+      if (state.typeOrder.length) out.to = [...state.typeOrder];
+      if (state.hideSkipped) out.hs = 1;
+      if (state.includeHidden) out.ih = 1;
+      if (state.timelineGroup !== 'room') out.tg = state.timelineGroup;
+      return out;
+    }
+    return {
+      v: 2,
+      saved: [...state.saved],
+      attended: [...state.attended],
+      going: [...state.going],
+      skipped: [...state.skipped],
+      hidden: [...state.hidden],
+      synced: [...state.synced],
+      notes: notesObj,
+      typeOrder: [...state.typeOrder],
+      hideSkipped: Boolean(state.hideSkipped),
+      includeHidden: Boolean(state.includeHidden),
+      timelineGroup: state.timelineGroup,
+    };
+  }
+
+  function applyBackupState(payload, { replace = false } = {}) {
+    if (!payload) return null;
+
+    // Support legacy v1 array of saved keys
+    if (Array.isArray(payload)) {
+      if (replace) state.saved.clear();
+      let added = 0;
+      payload.forEach((k) => {
+        if (typeof k === 'string' && !state.saved.has(k)) {
+          state.saved.add(k);
+          added++;
+        }
+      });
+      persistSaved();
+      return { legacy: true, saved: added, totalChanges: added };
+    }
+
+    if (typeof payload !== 'object') return null;
+
+    const savedArr = Array.isArray(payload.saved) ? payload.saved : (Array.isArray(payload.s) ? payload.s : []);
+    const attendedArr = Array.isArray(payload.attended) ? payload.attended : (Array.isArray(payload.a) ? payload.a : []);
+    const goingArr = Array.isArray(payload.going) ? payload.going : (Array.isArray(payload.g) ? payload.g : []);
+    const skippedArr = Array.isArray(payload.skipped) ? payload.skipped : (Array.isArray(payload.k) ? payload.k : []);
+    const hiddenArr = Array.isArray(payload.hidden) ? payload.hidden : (Array.isArray(payload.h) ? payload.h : []);
+    const syncedArr = Array.isArray(payload.synced) ? payload.synced : (Array.isArray(payload.y) ? payload.y : []);
+    const notesObj = (payload.notes && typeof payload.notes === 'object') ? payload.notes : ((payload.n && typeof payload.n === 'object') ? payload.n : {});
+    const typeOrderArr = Array.isArray(payload.typeOrder) ? payload.typeOrder : (Array.isArray(payload.to) ? payload.to : null);
+
+    if (replace) {
+      state.saved.clear();
+      state.attended.clear();
+      state.going.clear();
+      state.skipped.clear();
+      state.hidden.clear();
+      state.synced.clear();
+      state.notes.clear();
+    }
+
+    const mergeSet = (set, arr) => {
+      let c = 0;
+      for (const item of arr) {
+        if (typeof item === 'string' && item && !set.has(item)) {
+          set.add(item);
+          c++;
+        }
+      }
+      return c;
+    };
+
+    const counts = {
+      saved: mergeSet(state.saved, savedArr),
+      attended: mergeSet(state.attended, attendedArr),
+      going: mergeSet(state.going, goingArr),
+      skipped: mergeSet(state.skipped, skippedArr),
+      hidden: mergeSet(state.hidden, hiddenArr),
+      synced: mergeSet(state.synced, syncedArr),
+      notes: 0,
+    };
+
+    for (const [k, v] of Object.entries(notesObj)) {
+      if (typeof k === 'string' && typeof v === 'string' && v.trim()) {
+        if (replace || state.notes.get(k) !== v) {
+          state.notes.set(k, v);
+          counts.notes++;
+        }
+      }
+    }
+
+    if (typeOrderArr && (replace || typeOrderArr.length)) {
+      state.typeOrder = typeOrderArr.filter((x) => typeof x === 'string');
+    }
+    if ('hideSkipped' in payload || 'hs' in payload) {
+      state.hideSkipped = Boolean(payload.hideSkipped ?? payload.hs);
+      if (els.hideSkippedToggle) els.hideSkippedToggle.checked = state.hideSkipped;
+    }
+    if ('includeHidden' in payload || 'ih' in payload) {
+      state.includeHidden = Boolean(payload.includeHidden ?? payload.ih);
+      if (els.includeHiddenToggle) els.includeHiddenToggle.checked = state.includeHidden;
+    }
+    const tg = payload.timelineGroup || payload.tg;
+    if (tg === 'room' || tg === 'type') {
+      state.timelineGroup = tg;
+    }
+
+    persistSaved();
+    counts.totalChanges = counts.saved + counts.attended + counts.going + counts.skipped + counts.hidden + counts.notes;
+    return counts;
+  }
+
+  function formatRestoreToast(res, sourceLabel) {
+    if (!res) return '';
+    if (res.legacy) {
+      return res.saved > 0
+        ? `Restored ${res.saved} starred item${res.saved === 1 ? '' : 's'} from ${sourceLabel}`
+        : `Already up to date with ${sourceLabel}`;
+    }
+    const parts = [];
+    if (res.saved) parts.push(`${res.saved} starred`);
+    if (res.attended) parts.push(`${res.attended} attended`);
+    if (res.going) parts.push(`${res.going} going`);
+    if (res.skipped) parts.push(`${res.skipped} won't go`);
+    if (res.hidden) parts.push(`${res.hidden} hidden`);
+    if (res.notes) parts.push(`${res.notes} note${res.notes === 1 ? '' : 's'}`);
+    if (!parts.length) return `Restored full state from ${sourceLabel} ✓`;
+    return `Restored from ${sourceLabel}: ${parts.join(', ')}`;
+  }
+
+  function tryRestoreFromUrlHash(rerender = false) {
+    if (!location.hash || !location.hash.startsWith('#plan=')) return false;
+    try {
+      const encoded = location.hash.slice(6);
+      const jsonStr = decodeUtf8Base64Url(encoded);
+      const imported = JSON.parse(jsonStr);
+      const res = applyBackupState(imported, { replace: false });
+      history.replaceState(null, '', location.pathname + location.search);
+      if (rerender && state.data) {
+        updateSavedIndicators();
+        render();
+      }
+      const msg = formatRestoreToast(res, 'backup link');
+      if (msg) setTimeout(() => showToast(msg), rerender ? 50 : 300);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function loadSaved() {
     try {
@@ -253,6 +436,17 @@
         const arrH = JSON.parse(rawHid);
         if (Array.isArray(arrH)) arrH.forEach((id) => state.hidden.add(id));
       }
+      const rawNotes = localStorage.getItem(NOTES_KEY);
+      if (rawNotes) {
+        const objN = JSON.parse(rawNotes);
+        if (objN && typeof objN === 'object') {
+          for (const [k, v] of Object.entries(objN)) {
+            if (typeof k === 'string' && typeof v === 'string' && v.trim()) {
+              state.notes.set(k, v);
+            }
+          }
+        }
+      }
       const rawHideSkip = localStorage.getItem(HIDE_SKIPPED_KEY);
       if (rawHideSkip === '1' || rawHideSkip === 'true') state.hideSkipped = true;
       const rawIncHid = localStorage.getItem(INCLUDE_HIDDEN_KEY);
@@ -266,28 +460,7 @@
       if (rawTlGroup === 'room' || rawTlGroup === 'type') state.timelineGroup = rawTlGroup;
     } catch (_) {}
 
-    // Check URL hash #plan=... for shared/backup schedule
-    if (location.hash && location.hash.startsWith('#plan=')) {
-      try {
-        const encoded = location.hash.slice(6);
-        const jsonStr = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
-        const imported = JSON.parse(jsonStr);
-        if (Array.isArray(imported) && imported.length) {
-          let added = 0;
-          imported.forEach((k) => {
-            if (!state.saved.has(k)) {
-              state.saved.add(k);
-              added++;
-            }
-          });
-          persistSaved();
-          history.replaceState(null, '', location.pathname + location.search);
-          if (added > 0) {
-            setTimeout(() => showToast(`Restored ${added} starred item${added === 1 ? '' : 's'} from backup link`), 300);
-          }
-        }
-      } catch (_) {}
-    }
+    tryRestoreFromUrlHash(false);
   }
 
   function persistSaved() {
@@ -298,11 +471,39 @@
       localStorage.setItem(GOING_KEY, JSON.stringify([...state.going]));
       localStorage.setItem(SKIPPED_KEY, JSON.stringify([...state.skipped]));
       localStorage.setItem(HIDDEN_KEY, JSON.stringify([...state.hidden]));
+      const notesObj = {};
+      for (const [k, v] of state.notes.entries()) {
+        if (typeof v === 'string' && v.trim()) notesObj[k] = v;
+      }
+      localStorage.setItem(NOTES_KEY, JSON.stringify(notesObj));
       localStorage.setItem(HIDE_SKIPPED_KEY, state.hideSkipped ? '1' : '0');
       localStorage.setItem(INCLUDE_HIDDEN_KEY, state.includeHidden ? '1' : '0');
       localStorage.setItem(TYPE_ORDER_KEY, JSON.stringify(state.typeOrder));
       localStorage.setItem(TIMELINE_GROUP_KEY, state.timelineGroup);
     } catch (_) {}
+  }
+
+  function getNote(key) {
+    return state.notes.get(key) || '';
+  }
+
+  function setNote(key, text) {
+    const val = String(text || '');
+    if (val.trim()) {
+      state.notes.set(key, val);
+    } else {
+      state.notes.delete(key);
+    }
+    state.notesDirty = true;
+    persistSaved();
+  }
+
+  function getSessionNoteCount(sess) {
+    let count = state.notes.has(`s:${sess.id}`) ? 1 : 0;
+    for (const p of sess.presentations || []) {
+      if (state.notes.has(`p:${sess.id}::${p.id}`)) count++;
+    }
+    return count;
   }
 
   function getEndedMinutesAgo(item, now) {
@@ -527,6 +728,10 @@
     return buildEntriesFromKeys(new Set([...state.going, ...state.attended]));
   }
 
+  function getNotedEntries() {
+    return buildEntriesFromKeys([...state.notes.keys()]);
+  }
+
   function copyAttendedRecap() {
     const list = getAttendedEntries();
     if (!list.length) return;
@@ -546,6 +751,10 @@
           : '';
         const sessionNote = e.kind === 'paper' ? ` *(in ${e.session.title})*` : '';
         md.push(`- **${timeStr}** · [${e.title}](${e.url}) (${e.type}${e.room ? `, ${e.room}` : ''})${sessionNote}${insts}`);
+        const note = getNote(e.key).trim();
+        if (note) {
+          md.push(`  > ${note.replace(/\n/g, '\n  > ')}`);
+        }
       }
       md.push('');
     }
@@ -557,6 +766,10 @@
           ? ` — *${e.pres.institutions.slice(0, 3).join(', ')}*`
           : '';
         md.push(`- [${e.title}](${e.url}) (${e.type})${insts}`);
+        const note = getNote(e.key).trim();
+        if (note) {
+          md.push(`  > ${note.replace(/\n/g, '\n  > ')}`);
+        }
       }
       md.push('');
     }
@@ -907,6 +1120,8 @@
     const isSkipped = isSessionEffectivelySkipped(s);
     const isHiddenInline = isHidden && !state.showHiddenOnly;
     const dimPast = isPast && !isRecentEnd && !isSkipped && !isHiddenInline && !state.showHiddenOnly;
+    const sessNote = getNote(`s:${s.id}`).trim();
+    const noteCount = getSessionNoteCount(s);
 
     let timeBadge = '';
     if (isLive) timeBadge = '<span class="live-badge">● LIVE</span>';
@@ -923,6 +1138,7 @@
           ${s.isKeyEvent ? '<span class="key-badge">Key Event</span>' : ''}
           ${isSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
           ${attendState.whole ? '<span class="live-badge">✓ Attended</span>' : (attendState.childCount > 0 ? `<span class="live-badge">✓ ${attendState.childCount} Attended</span>` : '')}
+          ${noteCount > 0 ? `<span class="note-badge" title="Personal note saved">📝 ${noteCount > 1 ? `${noteCount} Notes` : 'Note'}</span>` : ''}
           ${timeBadge}
           ${hasConflict ? `<span class="conflict-badge" title="Overlaps with: ${escHtml(conflictList.join(', '))}">Conflict</span>` : ''}
         </div>
@@ -944,6 +1160,7 @@
       ${presentersLine ? `<div class="card-people">${highlightText(presentersLine, tokens)}</div>` : ''}
       ${instLine ? `<div class="card-insts">${highlightText(instLine, tokens)}</div>` : ''}
       ${!hasPapers && s.abstract ? `<div class="card-abstract-preview">${highlightText(s.abstract, tokens)}</div>` : ''}
+      ${sessNote ? `<div class="card-note-preview" data-action="open-drawer" data-sid="${escHtml(s.id)}" title="Click to edit note">${escHtml(sessNote)}</div>` : ''}
 
       ${showInlinePapers ? `<div class="inline-papers">
         ${papersToShow.map((p) => {
@@ -1488,16 +1705,21 @@
     const entries = getMyPlanEntries();
     const goingEntries = getGoingEntries();
     const attendedEntries = getAttendedEntries();
+    const notedEntries = getNotedEntries();
     const goingTotal = goingEntries.length;
     const upcomingTotal = entries.filter(isUpcoming).length;
     const skippedTotal = entries.filter((e) => state.skipped.has(e.key)).length;
     const unsyncedTotal = entries.filter((e) => !state.synced.has(e.key)).length;
     const syncedTotal = entries.length - unsyncedTotal;
     const attendedTotal = attendedEntries.length;
+    const notedTotal = notedEntries.length;
+    const hasAnyData = entries.length > 0 || attendedTotal > 0 || goingTotal > 0 || state.hidden.size > 0 || notedTotal > 0;
 
     const baseEntries = state.myFilter === 'attended'
       ? attendedEntries
-      : (state.myFilter === 'going' ? goingEntries : entries);
+      : (state.myFilter === 'going'
+        ? goingEntries
+        : (state.myFilter === 'noted' ? notedEntries : entries));
     const dayFiltered = state.day === 'all' ? baseEntries : baseEntries.filter((e) => e.date === state.day);
     const filtered = dayFiltered.filter((e) => {
       if (state.myFilter === 'upcoming') return isUpcoming(e);
@@ -1513,46 +1735,50 @@
       <div class="my-toolbar">
         <div class="my-toolbar-info">
           <h2>My SIGGRAPH Asia Plan</h2>
-          <p><strong>${entries.length}</strong> saved · <strong>${goingTotal}</strong> going ♥ · <strong>${upcomingTotal}</strong> upcoming · <strong>${attendedTotal}</strong> attended${skippedTotal ? ` · <strong>${skippedTotal}</strong> won't go` : ''}.</p>
+          <p><strong>${entries.length}</strong> saved · <strong>${goingTotal}</strong> going ♥ · <strong>${attendedTotal}</strong> attended${notedTotal ? ` · <strong>${notedTotal}</strong> noted 📝` : ''}${skippedTotal ? ` · <strong>${skippedTotal}</strong> won't go` : ''}${upcomingTotal ? ` · <strong>${upcomingTotal}</strong> upcoming` : ''}.</p>
         </div>
         <div class="my-actions">
-          <button class="primary-btn" id="exportIcsBtn" type="button" ${entries.length ? '' : 'disabled'}>↓ Export .ics</button>
+          <button class="primary-btn" id="downloadJourneyBtn" type="button" ${hasAnyData ? '' : 'disabled'} title="Download complete SIGGRAPH journey (attended, starred-missed, notes & full state backup) as JSON">↓ Download Journey (.json)</button>
+          <button class="secondary-btn" id="importJsonBtn" type="button" title="Restore full state (stars, going, attended, hidden, notes) from an exported Journey JSON">↑ Import Journey (.json)</button>
+          <button class="secondary-btn" id="copyBackupBtn" type="button" ${hasAnyData ? '' : 'disabled'} title="Copy full-state backup link (stars, going, attended, won't go, hidden, notes & row order)">⧉ Copy Backup Link</button>
+          ${(attendedTotal > 0 || skippedTotal > 0) ? `<button class="secondary-btn" id="copyRecapBtn" type="button">📋 Copy Recap (.md)</button>` : ''}
+          <button class="secondary-btn" id="exportIcsBtn" type="button" ${entries.length ? '' : 'disabled'}>↓ Export .ics</button>
           <button class="secondary-btn" id="importIcsBtn" type="button">↑ Import Linklings .ics</button>
           <a class="secondary-btn" href="https://sa2026.conference-schedule.org/my-schedule/" target="_blank" rel="noopener" style="text-decoration:none;">Linklings My Schedule ↗</a>
-          ${(attendedTotal > 0 || skippedTotal > 0) ? `<button class="secondary-btn" id="copyRecapBtn" type="button">📋 Copy Recap (.md)</button>` : ''}
-          <button class="secondary-btn" id="copyBackupBtn" type="button" ${entries.length ? '' : 'disabled'}>⧉ Copy Backup Link</button>
           ${entries.length ? '<button class="text-btn" id="clearPlanBtn" type="button">Clear All</button>' : ''}
         </div>
       </div>
-      ${(entries.length || attendedTotal || goingTotal) ? `<div class="quick-chips" style="margin-bottom:14px;">
-        <button class="qchip live-chip ${state.myFilter === 'upcoming' ? 'active' : ''}" data-my-filter="upcoming" type="button"><span class="live-dot"></span>Upcoming (${upcomingTotal})</button>
+      ${(entries.length || attendedTotal || goingTotal || notedTotal) ? `<div class="quick-chips" style="margin-bottom:14px;">
+        <button class="qchip live-chip ${state.myFilter === 'attended' ? 'active' : ''}" data-my-filter="attended" type="button">✓ Attended (${attendedTotal})</button>
         <button class="qchip ${state.myFilter === 'going' ? 'active' : ''}" data-my-filter="going" type="button">♥ Going (${goingTotal})</button>
         <button class="qchip ${state.myFilter === 'all' ? 'active' : ''}" data-my-filter="all" type="button">All Saved (${entries.length})</button>
-        <button class="qchip live-chip ${state.myFilter === 'attended' ? 'active' : ''}" data-my-filter="attended" type="button">✓ Attended (${attendedTotal})</button>
+        <button class="qchip ${state.myFilter === 'noted' ? 'active' : ''}" data-my-filter="noted" type="button">📝 Noted (${notedTotal})</button>
         <button class="qchip ${state.myFilter === 'skipped' ? 'active' : ''}" data-my-filter="skipped" type="button">✕ Won't Go (${skippedTotal})</button>
+        <button class="qchip live-chip ${state.myFilter === 'upcoming' ? 'active' : ''}" data-my-filter="upcoming" type="button"><span class="live-dot"></span>Upcoming (${upcomingTotal})</button>
         <button class="qchip ${state.myFilter === 'unsynced' ? 'active' : ''}" data-my-filter="unsynced" type="button">New · Not in Linklings (${unsyncedTotal})</button>
         <button class="qchip ${state.myFilter === 'synced' ? 'active' : ''}" data-my-filter="synced" type="button">✓ In Linklings (${syncedTotal})</button>
         ${unsyncedTotal > 0 ? `<button class="qchip" id="markAllSyncedBtn" type="button" title="Mark all currently saved items as already in Linklings">✓ Mark All Synced</button>` : ''}
       </div>` : ''}`;
 
-    const conflictBanner = state.myFilter !== 'attended' && state.myFilter !== 'skipped' && conflictsByKey.size > 0
+    const conflictBanner = state.myFilter !== 'attended' && state.myFilter !== 'skipped' && state.myFilter !== 'noted' && conflictsByKey.size > 0
       ? `<div class="conflict-banner"><span aria-hidden="true">⚠</span><span>You have <strong>${conflictsByKey.size}</strong> overlapping planned items — tap <strong>♥</strong> on the ones you're 100% going to (they'll appear on your <strong>My Schedule</strong> calendar), or <strong>✕</strong> on any you'll skip.</span></div>`
       : '';
 
     let bodyHtml = '';
-    if (!entries.length && !attendedTotal && !goingTotal) {
+    if (!entries.length && !attendedTotal && !goingTotal && !notedTotal) {
       bodyHtml = `<div class="empty-state">
         <h3>Your plan is empty</h3>
-        <p>Tap <strong>☆</strong> to bookmark interesting sessions, or <strong>♡</strong> on the ones you're 100% going to — or import your Linklings <code>.ics</code> right here!</p>
+        <p>Tap <strong>☆</strong> to bookmark interesting sessions, import a <strong>Journey (.json)</strong> backup from another device, or import your Linklings <code>.ics</code> right here!</p>
         <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-          <button class="primary-btn" id="emptyImportBtn" type="button">↑ Import Linklings .ics</button>
+          <button class="primary-btn" id="emptyImportJsonBtn" type="button">↑ Import Journey (.json)</button>
+          <button class="secondary-btn" id="emptyImportBtn" type="button">↑ Import Linklings .ics</button>
           <a class="secondary-btn" href="https://sa2026.conference-schedule.org/my-schedule/" target="_blank" rel="noopener" style="text-decoration:none;">Open Linklings My Schedule ↗</a>
           <button class="secondary-btn" id="emptyBrowseBtn" type="button">Browse Schedule</button>
         </div>
       </div>`;
     } else if (!filtered.length) {
       bodyHtml = `<div class="empty-state">
-        <h3>${state.myFilter === 'going' ? 'No "♥ Going" items on this day yet' : (state.myFilter === 'upcoming' ? 'Nothing left ahead on this day' : (state.myFilter === 'skipped' ? 'No "Won\'t Go" items yet' : (state.myFilter === 'attended' ? 'No attended sessions yet' : (state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day'))))}</h3>
+        <h3>${state.myFilter === 'going' ? 'No "♥ Going" items on this day yet' : (state.myFilter === 'upcoming' ? 'Nothing left ahead on this day' : (state.myFilter === 'skipped' ? 'No "Won\'t Go" items yet' : (state.myFilter === 'attended' ? 'No attended sessions yet' : (state.myFilter === 'noted' ? 'No personal notes on this day yet' : (state.myFilter === 'unsynced' ? 'All caught up!' : 'Nothing matching this filter on this day')))))}</h3>
         <p>${state.myFilter === 'going'
           ? (goingTotal === 0 ? 'Tap the <strong>♡</strong> heart on any session or paper you\'re 100% going to — it will populate your vertical Google Calendar view in <strong>My Schedule</strong>.' : `You have ${goingTotal} confirmed ♥ Going item${goingTotal === 1 ? '' : 's'} on other days.`)
           : (state.myFilter === 'upcoming'
@@ -1560,10 +1786,12 @@
             : (state.myFilter === 'skipped'
               ? (skippedTotal === 0 ? 'Tap <strong>✕</strong> on any starred talk you can\'t attend to clear its conflict while keeping it bookmarked here to read or watch later.' : `You have ${skippedTotal} skipped item${skippedTotal === 1 ? '' : 's'} on other days.`)
               : (state.myFilter === 'attended'
-                ? (attendedTotal === 0 ? 'Tap the <strong>✓</strong> button on any session or paper you go to and it will appear here (plus unlock 1-tap Markdown trip recap export!).' : `You have ${attendedTotal} attended item${attendedTotal === 1 ? '' : 's'} on other days.`)
-                : (state.myFilter === 'unsynced'
-                  ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
-                  : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`))))}</p>
+                ? (attendedTotal === 0 ? 'Tap the <strong>✓</strong> button on any session or paper you go to and it will appear here.' : `You have ${attendedTotal} attended item${attendedTotal === 1 ? '' : 's'} on other days.`)
+                : (state.myFilter === 'noted'
+                  ? (notedTotal === 0 ? 'Open any session or paper drawer and jot down quick takeaways, ideas, or follow-ups — they auto-save and export cleanly into your Journey JSON.' : `You have ${notedTotal} noted item${notedTotal === 1 ? '' : 's'} on other days.`)
+                  : (state.myFilter === 'unsynced'
+                    ? (unsyncedTotal === 0 ? 'Every saved item is marked synced with Linklings.' : `You have ${unsyncedTotal} new unsynced item${unsyncedTotal === 1 ? '' : 's'} on other days.`)
+                    : `You have ${entries.length} starred item${entries.length === 1 ? '' : 's'} across all days.`)))))}</p>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
           ${state.day !== 'all' ? '<button class="secondary-btn" id="showAllMyDaysBtn" type="button">Show All Days</button>' : ''}
           ${state.myFilter !== 'all' ? '<button class="secondary-btn" id="showAllMyFilterBtn" type="button">Show All Saved</button>' : ''}
@@ -1587,12 +1815,13 @@
           <div class="cards-grid">
             ${list.map((e) => {
               const conflicts = conflictsByKey.get(e.key) || [];
-              const hasConf = conflicts.length > 0 && state.myFilter !== 'attended' && state.myFilter !== 'skipped';
+              const hasConf = conflicts.length > 0 && state.myFilter !== 'attended' && state.myFilter !== 'skipped' && state.myFilter !== 'noted';
               const isStarred = state.saved.has(e.key);
               const isGoing = state.going.has(e.key);
               const isSynced = state.synced.has(e.key);
               const isAttended = state.attended.has(e.key);
               const isSkipped = state.skipped.has(e.key);
+              const itemNote = getNote(e.key).trim();
               const isLive = !isSkipped && e.date === now.date && e.startMin <= now.minutes && e.endMin > now.minutes;
               const minsUntil = e.date === now.date ? e.startMin - now.minutes : -1;
               const isSoon = !isSkipped && minsUntil > 0 && minsUntil <= 60;
@@ -1619,6 +1848,7 @@
                     ${isSkipped ? '<span class="floor-pill">✕ Won\'t Go</span>' : ''}
                     ${myTimeBadge}
                     ${isAttended ? '<span class="live-badge">✓ Attended</span>' : ''}
+                    ${itemNote ? '<span class="note-badge">📝 Note</span>' : ''}
                     ${isStarred ? (isSynced
                       ? '<span class="floor-pill" title="Imported from or marked synced with Linklings">✓ Linklings</span>'
                       : '<span class="key-badge" title="Starred in this app — not yet marked in Linklings">New in App</span>') : ''}
@@ -1637,10 +1867,14 @@
                   ${e.room ? `<span class="room-chip">${floorTag ? `<span class="floor-pill">${escHtml(floorTag)}</span>` : ''}<span>${escHtml(e.room.replace(/,\s*Level\s*\d+M?/i, ''))}</span></span>` : ''}
                 </div>
                 ${subNote}
+                ${itemNote ? `<div class="card-note-preview" data-action="open-drawer" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''} title="Click to edit note">${escHtml(itemNote)}</div>` : ''}
                 ${hasConf ? `<div style="font-size:12px;color:var(--conflict);font-weight:600;">Overlaps with: ${escHtml(conflicts.slice(0, 2).join('; '))}${conflicts.length > 2 ? ` +${conflicts.length - 2} more` : ''}</div>` : ''}
                 <div class="card-footer">
                   <a class="expand-papers-btn" href="${escHtml(e.url)}" target="_blank" rel="noopener" style="text-decoration:none;">Open on Linklings ↗</a>
-                  ${isStarred ? `<button class="details-link-btn" data-action="toggle-synced" data-key="${escHtml(e.key)}" type="button">${isSynced ? 'Mark Unsynced' : '✓ Mark Synced'}</button>` : ''}
+                  <div style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;">
+                    <button class="details-link-btn" data-action="open-drawer" data-sid="${escHtml(e.session.id)}" ${e.pres ? `data-pid="${escHtml(e.pres.id)}"` : ''} type="button" style="margin-left:0;">${itemNote ? '📝 Edit Note' : '📝 Add Note'}</button>
+                    ${isStarred ? `<button class="details-link-btn" data-action="toggle-synced" data-key="${escHtml(e.key)}" type="button" style="margin-left:0;">${isSynced ? 'Mark Unsynced' : '✓ Mark Synced'}</button>` : ''}
+                  </div>
                 </div>
               </article>`;
             }).join('')}
@@ -1668,6 +1902,13 @@
         showToast(`Marked all ${entries.length} saved items as synced with Linklings ✓`);
       });
     }
+
+    const dlJsonBtn = $('downloadJourneyBtn');
+    if (dlJsonBtn) dlJsonBtn.addEventListener('click', downloadJourneyJson);
+    const impJsonBtn = $('importJsonBtn');
+    if (impJsonBtn) impJsonBtn.addEventListener('click', () => els.jsonFileInput.click());
+    const emptyImpJson = $('emptyImportJsonBtn');
+    if (emptyImpJson) emptyImpJson.addEventListener('click', () => els.jsonFileInput.click());
 
     const recapBtn = $('copyRecapBtn');
     if (recapBtn) recapBtn.addEventListener('click', copyAttendedRecap);
@@ -2134,6 +2375,8 @@
               const pGoing = state.going.has(pKey);
               const pAttended = state.attended.has(pKey);
               const pSkipped = state.skipped.has(pKey);
+              const pNote = getNote(pKey);
+              const hasPNote = Boolean(pNote.trim());
               const isFocus = highlightPresId && p.id === highlightPresId;
               const authorNames = (p.presenters || []).map((a) => escHtml(a.name)).join(', ');
               const dedupInsts = (p.institutions || []).length
@@ -2143,7 +2386,7 @@
 
               return `<div class="drawer-paper-card ${pStarred && !pSkipped ? 'is-starred' : ''}" id="dp-${escHtml(p.id)}" style="${isFocus ? 'box-shadow:0 0 0 2px var(--accent);' : ''}${pSkipped ? 'opacity:0.62;border-style:dashed;' : ''}">
                 <div class="paper-card-bar">
-                  <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT${pGoing ? ' · <span style="color:var(--going)">♥ Going</span>' : ''}${pAttended ? ' · <span style="color:var(--live)">✓ Attended</span>' : ''}${pSkipped ? ' · <span>✕ Won\'t Go</span>' : ''}</div>
+                  <div class="mini-paper-time">#${p.num} · ${fmtMin(p.startMin)}–${fmtMin(p.endMin)} MYT${pGoing ? ' · <span style="color:var(--going)">♥ Going</span>' : ''}${pAttended ? ' · <span style="color:var(--live)">✓ Attended</span>' : ''}${pSkipped ? ' · <span>✕ Won\'t Go</span>' : ''}${hasPNote ? ' · <span style="color:var(--accent-ink)">📝</span>' : ''}</div>
                   <div class="card-actions">
                     ${pStarred || pSkipped ? `<button class="skip-btn ${pSkipped ? 'skipped' : ''}" data-action="toggle-skipped" data-key="${escHtml(pKey)}" type="button" title="${pSkipped ? 'Undo Won\'t Go' : 'Won\'t go (keep starred to read later)'}">✕</button>` : ''}
                     <button class="going-btn ${pGoing ? 'going' : ''}" data-action="toggle-going" data-key="${escHtml(pKey)}" type="button" title="${pGoing ? 'Remove from My Schedule (Going)' : 'Definitely going — add to My Schedule'}">${pGoing ? '♥' : '♡'}</button>
@@ -2160,7 +2403,15 @@
                 ${authorNames ? `<div class="drawer-paper-authors">${authorNames}</div>` : ''}
                 ${instLine ? `<div class="paper-inst-line">${instLine}</div>` : ''}
                 ${p.abstract ? `<div class="drawer-paper-abstract">${escHtml(p.abstract)}</div>` : ''}
-                <div style="display:flex;gap:10px;align-items:center;font-size:12px;">
+                <div class="paper-note-box ${hasPNote ? 'open' : ''}" data-paper-note-box="${escHtml(pKey)}">
+                  <div class="drawer-notes-header">
+                    <span style="font-size:11px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:0.05em;">📝 Paper Note</span>
+                    <span class="drawer-notes-status" data-note-status="${escHtml(pKey)}">${hasPNote ? 'Saved' : 'Auto-saves'}</span>
+                  </div>
+                  <textarea class="paper-note-textarea" data-note-key="${escHtml(pKey)}" placeholder="Quick takeaway, trick, or demo idea for this paper…">${escHtml(pNote)}</textarea>
+                </div>
+                <div style="display:flex;gap:10px;align-items:center;font-size:12px;flex-wrap:wrap;">
+                  <button class="text-btn paper-note-toggle ${hasPNote ? 'has-note' : ''}" data-paper-note-toggle="${escHtml(pKey)}" type="button" style="padding:2px 6px;">${hasPNote ? '📝 Hide Note' : '📝 Add Note'}</button>
                   <button class="text-btn" data-action="export-single-paper" data-sid="${escHtml(s.id)}" data-pid="${escHtml(p.id)}" type="button" style="padding:2px 6px;">↓ .ics</button>
                   <a href="${escHtml(p.url)}" target="_blank" rel="noopener">Official Linklings page ↗</a>
                 </div>
@@ -2196,6 +2447,10 @@
         </div>
         <div id="ffListContainer"></div>`
       : '';
+
+    const sessNoteKey = `s:${s.id}`;
+    const sessNoteVal = getNote(sessNoteKey);
+    const hasSessNote = Boolean(sessNoteVal.trim());
 
     els.drawerBody.innerHTML = `
       <h2 class="drawer-title" id="drawerTitle">${escHtml(s.title)}</h2>
@@ -2234,6 +2489,14 @@
         <a class="secondary-btn" href="${escHtml(s.url)}" target="_blank" rel="noopener">Official Page ↗</a>
       </div>
 
+      <div class="drawer-notes-box ${hasSessNote ? 'has-note' : ''}" id="drawerSessionNoteBox">
+        <div class="drawer-notes-header">
+          <h4 class="drawer-section-title" style="margin:0;">📝 Personal Notes</h4>
+          <span class="drawer-notes-status" data-note-status="${escHtml(sessNoteKey)}">${hasSessNote ? 'Saved' : 'Auto-saves locally'}</span>
+        </div>
+        <textarea id="drawerSessionNote" class="drawer-notes-textarea" data-note-key="${escHtml(sessNoteKey)}" placeholder="Quick takeaways, standout ideas, people met, or demo inspiration…">${escHtml(sessNoteVal)}</textarea>
+      </div>
+
       ${s.image ? `<img class="drawer-teaser" src="${escHtml(s.image)}" alt="" />` : ''}
 
       ${s.abstract ? `<div>
@@ -2253,6 +2516,68 @@
         </div>
       </div>` : ''}
     `;
+
+    // Wire auto-saving session & per-paper notes inside drawer
+    const bindNoteTextarea = (ta) => {
+      const key = ta.dataset.noteKey;
+      const statusEl = els.drawerBody.querySelector(`[data-note-status="${CSS.escape(key)}"]`);
+      const boxEl = ta.closest('.drawer-notes-box');
+      let saveTimer = null;
+
+      const autoResize = () => {
+        ta.style.height = 'auto';
+        ta.style.height = `${Math.max(ta.classList.contains('paper-note-textarea') ? 54 : 74, ta.scrollHeight)}px`;
+      };
+      autoResize();
+
+      const commit = () => {
+        clearTimeout(saveTimer);
+        setNote(key, ta.value);
+        const filled = Boolean(ta.value.trim());
+        if (boxEl) boxEl.classList.toggle('has-note', filled);
+        const toggleBtn = els.drawerBody.querySelector(`[data-paper-note-toggle="${CSS.escape(key)}"]`);
+        if (toggleBtn) {
+          toggleBtn.classList.toggle('has-note', filled);
+        }
+        if (statusEl) {
+          statusEl.textContent = filled ? 'Saved ✓' : 'Cleared';
+          statusEl.classList.toggle('is-saved', filled);
+        }
+      };
+
+      ta.addEventListener('input', () => {
+        autoResize();
+        if (statusEl) {
+          statusEl.textContent = 'Saving…';
+          statusEl.classList.remove('is-saved');
+        }
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(commit, 180);
+      });
+      ta.addEventListener('blur', commit);
+    };
+
+    els.drawerBody.querySelectorAll('textarea[data-note-key]').forEach(bindNoteTextarea);
+
+    els.drawerBody.querySelectorAll('[data-paper-note-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.paperNoteToggle;
+        const box = els.drawerBody.querySelector(`[data-paper-note-box="${CSS.escape(key)}"]`);
+        if (!box) return;
+        const willOpen = !box.classList.contains('open');
+        box.classList.toggle('open', willOpen);
+        const hasVal = Boolean(getNote(key).trim());
+        btn.textContent = willOpen ? '📝 Hide Note' : (hasVal ? '📝 Edit Note' : '📝 Add Note');
+        if (willOpen) {
+          const ta = box.querySelector('textarea');
+          if (ta) {
+            ta.style.height = 'auto';
+            ta.style.height = `${Math.max(54, ta.scrollHeight)}px`;
+            ta.focus();
+          }
+        }
+      });
+    });
 
     $('drawerExportIcsBtn').addEventListener('click', () => {
       exportIcs([{
@@ -2402,11 +2727,23 @@
   }
 
   function closeDrawer() {
+    if (els.drawerBody) {
+      els.drawerBody.querySelectorAll('textarea[data-note-key]').forEach((ta) => {
+        const key = ta.dataset.noteKey;
+        if (key && getNote(key) !== ta.value) {
+          setNote(key, ta.value);
+        }
+      });
+    }
     state.drawerSessionId = null;
     document.querySelectorAll('.reorder-ghost').forEach((g) => g.remove());
     els.drawerBackdrop.classList.remove('open');
     els.detailDrawer.classList.remove('open');
     document.body.style.overflow = '';
+    if (state.notesDirty) {
+      state.notesDirty = false;
+      render();
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -2595,14 +2932,225 @@
   }
 
   function copyBackupLink() {
-    const arr = [...state.saved];
-    const encoded = btoa(JSON.stringify(arr)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const payload = buildBackupState(true);
+    const encoded = encodeUtf8Base64Url(JSON.stringify(payload));
     const url = `${location.origin}${location.pathname}#plan=${encoded}`;
+    const noteCount = state.notes.size;
+    const summaryParts = [];
+    if (state.saved.size) summaryParts.push(`${state.saved.size} starred`);
+    if (state.attended.size) summaryParts.push(`${state.attended.size} attended`);
+    if (state.going.size) summaryParts.push(`${state.going.size} going`);
+    if (state.skipped.size) summaryParts.push(`${state.skipped.size} won't go`);
+    if (state.hidden.size) summaryParts.push(`${state.hidden.size} hidden`);
+    if (noteCount) summaryParts.push(`${noteCount} note${noteCount === 1 ? '' : 's'}`);
+    const toastMsg = summaryParts.length
+      ? `Full backup link copied (${summaryParts.join(', ')})!`
+      : 'Full backup link copied!';
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(url).then(() => showToast('Backup link copied! Bookmark or send it to any device.'));
+      navigator.clipboard.writeText(url).then(() => showToast(toastMsg));
     } else {
-      prompt('Copy your schedule backup link:', url);
+      prompt('Copy your full schedule backup link:', url);
     }
+  }
+
+  function serializeJourneyEntry(e, dayLabels) {
+    const s = e.session;
+    const p = e.pres;
+    const isPaper = e.kind === 'paper' && p;
+    const presenters = isPaper ? (p.presenters || []) : (s.presenters || []);
+    const institutions = isPaper
+      ? ((p.institutions && p.institutions.length) ? p.institutions : [...new Set(presenters.flatMap((a) => a.insts || []))])
+      : (s.institutions || []);
+    const note = getNote(e.key).trim();
+
+    const item = {
+      key: e.key,
+      kind: e.kind,
+      id: isPaper ? (p.presId || p.id) : s.id,
+      sessionId: s.sessionId,
+      title: e.title,
+      type: e.type,
+      date: e.date,
+      dayLabel: dayLabels.get(e.date) || e.date,
+      time: `${fmtMin(e.startMin)}–${fmtMin(e.endMin)} MYT`,
+      startUtc: e.startUtc,
+      endUtc: e.endUtc,
+      room: e.room || '',
+      floor: e.floor || '',
+      presenters,
+      institutions,
+      chairs: s.chairs || [],
+      abstract: isPaper ? (p.abstract || '') : (s.abstract || ''),
+      image: isPaper ? (p.image || '') : (s.image || ''),
+      url: e.url || '',
+      topics: s.topics || [],
+      wasStarred: state.saved.has(e.key),
+      wasGoing: state.going.has(e.key),
+      wasAttended: state.attended.has(e.key),
+      markedWontGo: state.skipped.has(e.key),
+      note,
+    };
+
+    if (isPaper) {
+      const parentNote = getNote(`s:${s.id}`).trim();
+      item.parentSession = {
+        id: s.id,
+        sessionId: s.sessionId,
+        title: s.title,
+        type: s.type,
+        url: s.url,
+        note: parentNote,
+      };
+    } else if ((s.presentations || []).length > 0) {
+      item.papers = s.presentations.map((cp) => {
+        const ck = `p:${s.id}::${cp.id}`;
+        const cpPres = cp.presenters || [];
+        const cpInsts = (cp.institutions && cp.institutions.length)
+          ? cp.institutions
+          : [...new Set(cpPres.flatMap((a) => a.insts || []))];
+        return {
+          key: ck,
+          id: cp.id,
+          presId: cp.presId || '',
+          num: cp.num,
+          title: cp.title,
+          time: `${fmtMin(cp.startMin)}–${fmtMin(cp.endMin)} MYT`,
+          presenters: cpPres,
+          institutions: cpInsts,
+          abstract: cp.abstract || '',
+          image: cp.image || '',
+          url: cp.url || s.url,
+          wasStarred: state.saved.has(ck),
+          wasGoing: state.going.has(ck),
+          wasAttended: state.attended.has(ck),
+          markedWontGo: state.skipped.has(ck),
+          note: getNote(ck).trim(),
+        };
+      });
+    }
+
+    return item;
+  }
+
+  function downloadJourneyJson() {
+    if (!state.data) return;
+    const dayLabels = new Map(state.data.meta.days.map((d) => [d.date, d.full]));
+
+    const attendedRaw = getAttendedEntries();
+    const attendedKeys = new Set(attendedRaw.map((e) => e.key));
+    const attended = attendedRaw.map((e) => serializeJourneyEntry(e, dayLabels));
+
+    // Candidate pool for missed items: starred OR hearted Going, excluding directly attended
+    // (and excluding individual papers whose parent session was already marked Attended)
+    const candidateKeys = new Set([...state.saved, ...state.going]);
+    const missedEntries = buildEntriesFromKeys(candidateKeys).filter((e) => {
+      if (attendedKeys.has(e.key)) return false;
+      if (e.kind === 'paper' && attendedKeys.has(`s:${e.session.id}`)) return false;
+      return true;
+    });
+
+    const priorityRank = (item) => {
+      if (item.priority === 'high_was_going') return 0;
+      if (item.priority === 'normal_starred') return 1;
+      return 2;
+    };
+
+    const starredMissed = missedEntries.map((e) => {
+      const item = serializeJourneyEntry(e, dayLabels);
+      item.priority = item.wasGoing && !item.markedWontGo
+        ? 'high_was_going'
+        : (item.markedWontGo ? 'marked_wont_go' : 'normal_starred');
+      if (e.kind === 'session' && e.session.presentations.length) {
+        const subAtt = e.session.presentations
+          .filter((cp) => attendedKeys.has(`p:${e.session.id}::${cp.id}`))
+          .map((cp) => cp.presId || cp.id);
+        if (subAtt.length) item.attendedSubPaperIds = subAtt;
+      }
+      return item;
+    }).sort((a, b) => (
+      priorityRank(a) - priorityRank(b)
+      || a.date.localeCompare(b.date)
+      || a.time.localeCompare(b.time)
+    ));
+
+    const includedKeys = new Set([
+      ...attended.map((x) => x.key),
+      ...starredMissed.map((x) => x.key),
+    ]);
+    const otherNotedKeys = [...state.notes.keys()].filter((k) => !includedKeys.has(k));
+    const otherNoted = buildEntriesFromKeys(otherNotedKeys).map((e) => serializeJourneyEntry(e, dayLabels));
+
+    const countBy = (arr, field) => {
+      const m = {};
+      for (const item of arr) {
+        const k = item[field] || 'Other';
+        m[k] = (m[k] || 0) + 1;
+      }
+      return m;
+    };
+
+    const journey = {
+      schemaVersion: 2,
+      exportedAt: new Date().toISOString(),
+      appVersion: APP_VERSION,
+      conference: 'SIGGRAPH Asia 2026 (KLCC, Kuala Lumpur)',
+      summary: {
+        attendedCount: attended.length,
+        starredTotalCount: state.saved.size,
+        starredMissedCount: starredMissed.length,
+        goingMissedCount: starredMissed.filter((x) => x.priority === 'high_was_going').length,
+        markedWontGoCount: starredMissed.filter((x) => x.markedWontGo).length,
+        hiddenCount: state.hidden.size,
+        notesCount: state.notes.size,
+        attendedByType: countBy(attended, 'type'),
+        starredMissedByType: countBy(starredMissed, 'type'),
+        attendedByDay: countBy(attended, 'dayLabel'),
+      },
+      attended,
+      starredMissed,
+      otherNoted,
+      backupState: buildBackupState(false),
+    };
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const filename = `sa2026-journey-${todayStr}.json`;
+    const blob = new Blob([JSON.stringify(journey, null, 2)], { type: 'application/json;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    showToast(`Downloaded ${filename} (${attended.length} attended, ${starredMissed.length} starred-missed, ${state.notes.size} notes)`);
+  }
+
+  function handleJsonImportFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ''));
+        const payload = (parsed && typeof parsed === 'object' && parsed.backupState)
+          ? parsed.backupState
+          : parsed;
+        if (!payload || (typeof payload !== 'object' && !Array.isArray(payload))) {
+          throw new Error('Unrecognized JSON format');
+        }
+        const hasLocal = state.saved.size > 0 || state.attended.size > 0 || state.going.size > 0 || state.hidden.size > 0 || state.notes.size > 0;
+        if (hasLocal) {
+          const ok = confirm('Import this Journey JSON backup? This will replace this browser\'s saved, going, attended, hidden, and personal notes with the imported file.');
+          if (!ok) return;
+        }
+        const res = applyBackupState(payload, { replace: true });
+        updateSavedIndicators();
+        render();
+        showToast(formatRestoreToast(res, file.name) || `Imported ${file.name} ✓`);
+      } catch (err) {
+        showToast(`Could not import ${file.name}: ${err.message}`);
+      }
+    };
+    reader.readAsText(file);
   }
 
   /* ------------------------------------------------------------------------
@@ -2904,6 +3452,14 @@
       e.target.value = '';
     });
 
+    if (els.jsonFileInput) {
+      els.jsonFileInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (file) handleJsonImportFile(file);
+        e.target.value = '';
+      });
+    }
+
     // Delegated clicks inside mainContent & detailDrawer
     const handleDelegatedClick = (e) => {
       const target = e.target.closest('[data-action]');
@@ -3089,8 +3645,16 @@
     els.drawerBackdrop.addEventListener('click', closeDrawer);
     document.addEventListener('keydown', (e) => {
       const drawerOpen = els.detailDrawer.classList.contains('open');
-      if (e.key === 'Escape' && drawerOpen) closeDrawer();
-      if (e.key === '/' && document.activeElement !== els.searchInput && state.view !== 'my' && state.view !== 'schedule' && !drawerOpen) {
+      const tag = document.activeElement && document.activeElement.tagName;
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (e.key === 'Escape' && drawerOpen) {
+        if (isTyping) {
+          document.activeElement.blur();
+        } else {
+          closeDrawer();
+        }
+      }
+      if (e.key === '/' && !isTyping && state.view !== 'my' && state.view !== 'schedule' && !drawerOpen) {
         e.preventDefault();
         els.searchInput.focus();
       }
@@ -3107,6 +3671,7 @@
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);
     window.addEventListener('pageshow', onWake);
+    window.addEventListener('hashchange', () => tryRestoreFromUrlHash(true));
     loadSaved();
     if (els.hideSkippedToggle) els.hideSkippedToggle.checked = state.hideSkipped;
     if (els.includeHiddenToggle) els.includeHiddenToggle.checked = state.includeHidden;
