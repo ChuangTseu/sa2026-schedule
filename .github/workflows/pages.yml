@@ -3,9 +3,6 @@ name: Build & Deploy SIGGRAPH Asia 2026 Schedule
 on:
   push:
     branches: [main]
-  schedule:
-    # Refresh schedule every morning at 07:00 MYT (23:00 UTC) during conference week
-    - cron: '0 23 * * *'
   workflow_dispatch:
     inputs:
       enrich_abstracts:
